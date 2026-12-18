@@ -15,6 +15,7 @@ type StatusListener = (connected: boolean) => void;
 const CLIENT_ID_SESSION_KEY = 'files_connect_client_id';
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const HEARTBEAT_PONG_TIMEOUT_MS = 5_000;
+const EMPTY_SYNC_INTERVAL_MS = 15_000;
 const DISCONNECT_GRACE_MS = 3_000;
 
 function getOrCreateClientId(): string {
@@ -36,6 +37,7 @@ export class SignalingClient {
   private reconnectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
   private pongTimeoutTimer: number | null = null;
+  private emptySyncTimer: number | null = null;
   private disconnectGraceTimer: number | null = null;
   private lastResumeCheckAt = 0;
   private currentPresence: 'online' | 'away' = 'online';
@@ -43,6 +45,7 @@ export class SignalingClient {
   private disposed = false;
   private profile: HelloProfile;
   private readonly clientId: string;
+  private peerIds = new Set<string>();
   private messageListeners = new Set<SignalListener>();
   private statusListeners = new Set<StatusListener>();
   private readonly handleVisibilityOrOnline: () => void;
@@ -90,9 +93,10 @@ export class SignalingClient {
           this.syncPresence('online');
         }
         const now = Date.now();
-        if (now - this.lastResumeCheckAt >= 800) {
+        if (now - this.lastResumeCheckAt >= 1000) {
           this.lastResumeCheckAt = now;
-          this.sendPing(3500);
+          this.send({ type: 'refresh-peers' });
+          this.sendPing(2500);
         }
       }
     };
@@ -116,6 +120,7 @@ export class SignalingClient {
     this.ws = ws;
 
     ws.addEventListener('open', () => {
+      if (this.ws !== ws) return;
       this.backoffMs = 500;
       this.clearDisconnectGrace();
       this.emitStatus(true);
@@ -133,11 +138,19 @@ export class SignalingClient {
     });
 
     ws.addEventListener('message', (event) => {
+      if (this.ws !== ws) return;
       try {
         const msg = JSON.parse(String(event.data)) as ServerSignalMessage;
         if (msg.type === 'pong') {
           this.clearPongTimeout();
           return;
+        }
+        if (msg.type === 'welcome' || msg.type === 'room-changed' || msg.type === 'peers-sync') {
+          this.peerIds = new Set(msg.peers.map((p) => p.id));
+        } else if (msg.type === 'peer-joined') {
+          this.peerIds.add(msg.peer.id);
+        } else if (msg.type === 'peer-left') {
+          this.peerIds.delete(msg.peerId);
         }
         for (const listener of this.messageListeners) {
           listener(msg);
@@ -147,7 +160,8 @@ export class SignalingClient {
       }
     });
 
-    ws.addEventListener('close', (event) => {
+    ws.addEventListener('close', () => {
+      if (this.ws !== ws) return;
       this.stopHeartbeat();
       this.ws = null;
       if (this.disconnectGraceTimer === null && !this.disposed) {
@@ -156,12 +170,13 @@ export class SignalingClient {
           this.emitStatus(false);
         }, DISCONNECT_GRACE_MS);
       }
-      if (document.visibilityState !== 'hidden' && event.code !== 4000) {
+      if (document.visibilityState !== 'hidden') {
         this.scheduleReconnect();
       }
     });
 
     ws.addEventListener('error', () => {
+      if (this.ws !== ws) return;
       ws.close();
     });
   }
@@ -172,12 +187,29 @@ export class SignalingClient {
       if (document.visibilityState === 'hidden') return;
       this.sendPing(HEARTBEAT_PONG_TIMEOUT_MS);
     }, HEARTBEAT_INTERVAL_MS);
+
+    this.emptySyncTimer = window.setInterval(() => {
+      if (
+        this.disposed ||
+        document.visibilityState === 'hidden' ||
+        !this.ws ||
+        this.ws.readyState !== WebSocket.OPEN ||
+        this.peerIds.size > 0
+      ) {
+        return;
+      }
+      this.send({ type: 'refresh-peers' });
+    }, EMPTY_SYNC_INTERVAL_MS);
   }
 
   private stopHeartbeat(): void {
     if (this.heartbeatTimer !== null) {
       window.clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
+    }
+    if (this.emptySyncTimer !== null) {
+      window.clearInterval(this.emptySyncTimer);
+      this.emptySyncTimer = null;
     }
     this.clearPongTimeout();
   }
@@ -210,12 +242,18 @@ export class SignalingClient {
     this.send({ type: 'ping' });
     this.pongTimeoutTimer = window.setTimeout(() => {
       this.pongTimeoutTimer = null;
-      if (this.ws) {
-        try {
-          this.ws.close();
-        } catch {
-          // ignore
-        }
+      const deadWs = this.ws;
+      if (!deadWs) return;
+      this.ws = null;
+      this.stopHeartbeat();
+      try {
+        deadWs.close();
+      } catch {
+        // ignore
+      }
+      if (!this.disposed && document.visibilityState !== 'hidden') {
+        this.backoffMs = 300;
+        this.connect();
       }
     }, deadlineMs);
   }

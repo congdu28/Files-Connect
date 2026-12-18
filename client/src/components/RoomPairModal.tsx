@@ -111,7 +111,7 @@ export function RoomPairModal({
                 id="room-code-join-input"
                 type="text"
                 className="input-field room-code-input"
-                placeholder="Nhập mã phòng (VD: AB3K9Z)"
+                placeholder="VD: AB3K9Z"
                 value={roomInput}
                 maxLength={12}
                 autoCapitalize="characters"

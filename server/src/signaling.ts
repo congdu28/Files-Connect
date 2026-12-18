@@ -625,11 +625,12 @@ export function attachSignaling(
           }
           activePeer.alive = true;
           activePeer.missedPongs = 0;
+          const currentRoom = getActiveRoom(activePeer);
 
           if (activePeer.status !== 'online') {
             activePeer.status = 'online';
             broadcastToRoom(
-              getActiveRoom(activePeer),
+              currentRoom,
               {
                 type: 'peer-updated',
                 peer: toPublicPeer(activePeer)
@@ -637,6 +638,13 @@ export function attachSignaling(
               activePeer.id
             );
           }
+
+          safeSend(ws, {
+            type: 'peers-sync',
+            room: currentRoom,
+            customRoom: activePeer.customRoom,
+            peers: getRoomPeers(currentRoom, activePeer.id)
+          });
 
           if (activePeer.queuedSignals.length > 0) {
             const queued = activePeer.queuedSignals.splice(0, activePeer.queuedSignals.length);

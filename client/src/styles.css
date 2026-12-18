@@ -2283,6 +2283,14 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
+.room-code-input::placeholder {
+  font-size: 0.85rem;
+  font-weight: 400;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  color: var(--text-tertiary);
+}
+
 .modal-divider {
   display: flex;
   align-items: center;
@@ -2925,6 +2933,19 @@ textarea {
   .modal-backdrop--center .modal-card--qr {
     border-radius: 22px;
     padding: 16px 15px 18px;
+  }
+
+  .join-room-form {
+    gap: 6px;
+  }
+
+  .room-code-input {
+    padding: 9px 10px;
+    letter-spacing: 0.1em;
+  }
+
+  .room-code-input::placeholder {
+    font-size: 0.82rem;
   }
 
   .active-room-box {
