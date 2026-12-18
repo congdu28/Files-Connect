@@ -489,6 +489,24 @@ export default function App() {
         }
         case 'peer-left': {
           setPeers((prev) => prev.filter((p) => p.id !== msg.peerId));
+          setIncomingOffers((prev) => prev.filter((o) => o.from !== msg.peerId));
+
+          const staleIds: string[] = [];
+          for (const [tid, s] of sessionsRef.current.entries()) {
+            if (s.peerId === msg.peerId && s.direction === 'send') {
+              const currentItem = transfersRef.current.find((t) => t.id === tid);
+              if (currentItem?.status === 'waiting') {
+                staleIds.push(tid);
+              }
+            }
+          }
+          for (const tid of staleIds) {
+            sessionsRef.current.delete(tid);
+            updateTransfer(tid, {
+              status: 'error',
+              errorMessage: 'Thiết bị nhận đã ngắt kết nối'
+            });
+          }
           break;
         }
         case 'transfer-offer': {
@@ -646,6 +664,9 @@ export default function App() {
     return () => {
       unsubStatus();
       unsubMsg();
+      if (scanTimerRef.current !== null) {
+        window.clearTimeout(scanTimerRef.current);
+      }
       for (const s of sessionsRef.current.values()) {
         s.rtc?.cancel();
         s.abortController?.abort();
@@ -860,6 +881,20 @@ export default function App() {
     updateTransfer(transferId, { status: 'cancelled' });
   };
 
+  const handleDismissTransfer = (transferId: string) => {
+    setTransfers((prev) => {
+      const target = prev.find((t) => t.id === transferId);
+      if (target) {
+        for (const dl of target.downloadLinks) {
+          if (dl.url.startsWith('blob:')) {
+            URL.revokeObjectURL(dl.url);
+          }
+        }
+      }
+      return prev.filter((t) => t.id !== transferId);
+    });
+  };
+
   const handleClearFinished = () => {
     setTransfers((prev) => {
       const keep: TransferItem[] = [];
@@ -1047,6 +1082,7 @@ export default function App() {
       <TransferList
         transfers={transfers}
         onCancel={handleCancelTransfer}
+        onDismissItem={handleDismissTransfer}
         onClearFinished={handleClearFinished}
       />
 

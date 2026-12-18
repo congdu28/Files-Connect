@@ -83,6 +83,15 @@ input,
   touch-action: manipulation;
 }
 
+button:focus-visible,
+a:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* Sleek macOS-style thin scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
@@ -1393,8 +1402,7 @@ textarea {
   right: 20px;
   bottom: max(20px, env(safe-area-inset-bottom));
   z-index: 30;
-  width: min(400px, calc(100vw - 32px));
-  max-height: 48vh;
+  width: min(410px, calc(100vw - 32px));
   display: flex;
   flex-direction: column;
   border-radius: 20px;
@@ -1404,64 +1412,93 @@ textarea {
   border: 1px solid var(--border);
   box-shadow: var(--shadow-float);
   overflow: hidden;
-  transition: max-height 0.25s var(--spring);
-}
-
-.transfer-panel--collapsed {
-  max-height: 54px;
 }
 
 .transfer-panel-header {
+  width: 100%;
+  border: none;
+  background: transparent;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 11px 14px;
-  min-height: 52px;
+  gap: 12px;
+  padding: 13px 16px;
+  min-height: 54px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.16s ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .transfer-panel-header:hover {
+    background: var(--bg-subtle);
+  }
 }
 
 .transfer-header-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   min-width: 0;
+}
+
+.transfer-header-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.transfer-header-dot--active {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.transfer-header-dot--done {
+  background: var(--ok);
 }
 
 .transfer-header-left h4 {
   margin: 0;
-  font-size: 0.88rem;
+  font-size: 0.9rem;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.transfer-header-actions {
-  display: flex;
+.transfer-chevron-pill {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
   flex-shrink: 0;
 }
 
-.btn-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  background: transparent;
-  border: none;
-  color: var(--accent);
-  font-size: 0.8rem;
-  font-weight: 500;
-  cursor: pointer;
-  padding: 4px 6px;
-  border-radius: 8px;
+.transfer-panel-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 0.26s var(--spring);
 }
 
-.btn-link:hover {
-  background: var(--accent-soft);
+.transfer-panel-body--collapsed {
+  grid-template-rows: 0fr;
+}
+
+.transfer-panel-body-inner {
+  overflow: hidden;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .transfer-items {
+  max-height: 36vh;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
@@ -1470,6 +1507,68 @@ textarea {
   flex-direction: column;
   gap: 10px;
   border-top: 0.5px solid var(--border);
+}
+
+.transfer-title-text {
+  min-width: 0;
+}
+
+.transfer-panel-footer {
+  padding: 10px 12px;
+  border-top: 0.5px solid var(--border);
+  background: var(--bg-stage);
+}
+
+.transfer-clear-btn {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 12px;
+  min-height: 36px;
+  border-radius: 12px;
+  border: 0.5px solid var(--border);
+  background: var(--err-soft);
+  color: var(--err);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease, transform 0.16s var(--spring);
+}
+
+.transfer-clear-btn:active {
+  transform: scale(0.98);
+}
+
+.transfer-confirm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  animation: fadeSlideUp 0.18s var(--spring);
+}
+
+.transfer-confirm-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--err);
+}
+
+.transfer-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-danger-solid {
+  background: var(--err);
+  color: #ffffff;
+}
+
+.btn-danger-solid:hover:not(:disabled) {
+  opacity: 0.92;
 }
 
 .transfer-card {
@@ -2193,6 +2292,7 @@ textarea {
   .modal-card,
   .toast-banner,
   .spin,
+  .transfer-panel-body,
   .progress-fill--shimmer::after {
     animation: none !important;
     transition: none !important;
