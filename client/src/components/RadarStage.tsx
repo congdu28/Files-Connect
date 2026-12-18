@@ -6,6 +6,7 @@ import {
   CheckSquare,
   FileIcon,
   FileUp,
+  Info,
   Laptop,
   MessageSquareText,
   Pencil,
@@ -16,7 +17,8 @@ import {
   ShieldCheck,
   Smartphone,
   Tablet,
-  X
+  X,
+  Zap
 } from 'lucide-react';
 import type { PeerInfo, TransferItem, TransportMode } from '../types';
 import { formatBytes, formatSpeed } from '../utils/format';
@@ -230,10 +232,18 @@ export function RadarStage({
 
       <div className="radar-rings" aria-hidden="true">
         {(peers.length === 0 || hasActiveTransfer) && <div className="radar-sweep" />}
+        {isScanning && <span className="radar-sonar-burst" />}
         <span className="ring ring-1" />
         <span className="ring ring-2" />
         <span className="ring ring-3" />
         <span className="ring ring-4" />
+        {peers.length === 0 && (
+          <>
+            <span className="radar-ping-dot radar-ping-dot--1" />
+            <span className="radar-ping-dot radar-ping-dot--2" />
+            <span className="radar-ping-dot radar-ping-dot--3" />
+          </>
+        )}
       </div>
 
       <div className="stage-header">
@@ -278,13 +288,30 @@ export function RadarStage({
                   : 'Đang tìm các thiết bị mở Files Connect ở gần bạn...'}
         </p>
 
-        <p className="transport-note">
-          {deploymentMode === 'vercel'
-            ? transportMode === 'relay'
-              ? 'Đang bật Relay: đi qua máy chủ, giới hạn tối đa 4 MB/tệp (chọn P2P nếu gửi tệp lớn).'
-              : 'Ghi chú: P2P truyền trực tiếp không giới hạn dung lượng • Relay giới hạn 4 MB/tệp.'
-            : 'P2P & LAN Direct: truyền trực tiếp trong mạng nội bộ, không giới hạn dung lượng.'}
-        </p>
+        <div
+          className={`transport-note ${
+            transportMode === 'relay' && deploymentMode === 'vercel'
+              ? 'transport-note--relay'
+              : 'transport-note--p2p'
+          }`}
+        >
+          {transportMode === 'relay' && deploymentMode === 'vercel' ? (
+            <>
+              <Info size={14} />
+              <span>Relay giới hạn tối đa 4 MB/tệp (ưu tiên P2P để truyền nhanh hơn)</span>
+            </>
+          ) : transportMode === 'relay' ? (
+            <>
+              <Zap size={14} />
+              <span>LAN Direct truyền trực tiếp trong Wi-Fi nội bộ, không giới hạn dung lượng</span>
+            </>
+          ) : (
+            <>
+              <Zap size={14} />
+              <span>P2P truyền trực tiếp không giới hạn dung lượng</span>
+            </>
+          )}
+        </div>
 
         {stagedFiles.length > 0 && (
           <div className="staged-tray">
@@ -416,6 +443,7 @@ export function RadarStage({
                 let liveToneClass = '';
                 let isPulsing = false;
                 let isCompleted = false;
+                let activeDirection: 'send' | 'receive' | null = null;
                 let speedDirection: 'send' | 'receive' | null = null;
                 let speedText = '';
 
@@ -423,19 +451,28 @@ export function RadarStage({
                   if (latestTransfer.status === 'waiting') {
                     ringProgress = 0.14;
                     isPulsing = true;
+                    activeDirection = latestTransfer.direction;
                     liveLabel = 'Đang chờ...';
                   } else if (latestTransfer.status === 'connecting') {
                     ringProgress = 0.22;
                     isPulsing = true;
+                    activeDirection = latestTransfer.direction;
                     liveLabel = 'Đang kết nối...';
                   } else if (latestTransfer.status === 'transferring') {
                     isPulsing = true;
+                    activeDirection = latestTransfer.direction;
                     ringProgress =
                       latestTransfer.totalBytes > 0
                         ? Math.min(1, latestTransfer.transferredBytes / latestTransfer.totalBytes)
                         : 0.5;
                     const pct = Math.round(ringProgress * 100);
-                    liveLabel = `Đang truyền ${pct}%`;
+                    liveLabel =
+                      latestTransfer.direction === 'send'
+                        ? `Đang gửi ${pct}%`
+                        : `Đang nhận ${pct}%`;
+                    if (latestTransfer.direction === 'receive') {
+                      liveToneClass = 'peer-live-status--ok';
+                    }
                     speedDirection = latestTransfer.direction;
                     speedText = formatSpeed(latestTransfer.speedBps);
                   } else if (latestTransfer.status === 'completed') {
@@ -456,13 +493,19 @@ export function RadarStage({
                 const angle = ringProgress * 2 * Math.PI;
                 const dotX = 42 + RING_RADIUS * Math.cos(angle);
                 const dotY = 42 + RING_RADIUS * Math.sin(angle);
+                const directionClass =
+                  activeDirection === 'send'
+                    ? 'peer-node--sending'
+                    : activeDirection === 'receive'
+                      ? 'peer-node--receiving'
+                      : '';
 
                 return (
                   <div
                     key={peer.id}
                     className={`peer-node ${isDragOver ? 'peer-node--drag' : ''} ${
                       isSelected ? 'peer-node--selected' : ''
-                    } ${isPulsing ? 'peer-node--active' : ''} ${nodeStateClass}`}
+                    } ${isPulsing ? 'peer-node--active' : ''} ${directionClass} ${nodeStateClass}`}
                     onDragOver={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -496,7 +539,23 @@ export function RadarStage({
                       }
                     >
                       <div className="peer-avatar-wrap">
-                        {isPulsing && <span className="peer-pulse-halo" aria-hidden="true" />}
+                        {isPulsing && (
+                          <>
+                            <span
+                              className={`peer-pulse-halo ${
+                                activeDirection === 'receive' ? 'peer-pulse-halo--in' : ''
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span
+                              className={`peer-pulse-halo peer-pulse-halo--2 ${
+                                activeDirection === 'receive' ? 'peer-pulse-halo--in' : ''
+                              }`}
+                              aria-hidden="true"
+                            />
+                          </>
+                        )}
+                        {isCompleted && <span className="peer-complete-ripple" aria-hidden="true" />}
 
                         <svg className="peer-ring-svg" viewBox="0 0 84 84" aria-hidden="true">
                           <circle className="peer-ring-track" cx="42" cy="42" r={RING_RADIUS} />
@@ -547,7 +606,11 @@ export function RadarStage({
                     </button>
 
                     {speedDirection ? (
-                      <span className="peer-speed-pill tabular-nums">
+                      <span
+                        className={`peer-speed-pill tabular-nums ${
+                          speedDirection === 'receive' ? 'peer-speed-pill--receive' : ''
+                        }`}
+                      >
                         {speedDirection === 'send' ? <ArrowUp size={12} /> : <ArrowDown size={12} />}
                         <span>{speedText}</span>
                       </span>
@@ -727,14 +790,17 @@ export function RadarStage({
           type="button"
           className={`auto-accept-card ${autoAccept ? 'auto-accept-card--on' : ''}`}
           onClick={onToggleAutoAccept}
-          title="Tự động lưu file đến mà không cần bấm Chấp nhận mỗi lần"
+          title={
+            autoAccept
+              ? 'Tự động nhận tệp đang bật — bấm để tắt'
+              : 'Tự động nhận tệp đang tắt — bấm để bật'
+          }
           aria-pressed={autoAccept}
         >
-          <ShieldCheck size={18} />
-          <div className="auto-accept-meta">
-            <span className="auto-accept-title">Tự động nhận tệp</span>
-            <span className="auto-accept-state">{autoAccept ? 'Đang bật' : 'Đang tắt'}</span>
-          </div>
+          <span className="auto-accept-icon-badge" aria-hidden="true">
+            <ShieldCheck size={18} strokeWidth={2.1} />
+          </span>
+          <span className="auto-accept-title">Tự động nhận tệp</span>
           <span className="ios-switch" aria-hidden="true">
             <span className="ios-switch-thumb" />
           </span>

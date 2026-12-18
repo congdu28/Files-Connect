@@ -61,7 +61,7 @@ export function IncomingFileModal({
         <div className="sheet-grabber" aria-hidden="true" />
         <div className="modal-header">
           <div className="modal-title-icon">
-            <span className="incoming-icon-badge">
+            <span className="incoming-icon-badge incoming-icon-badge--pulse">
               <Download size={20} />
             </span>
             <div>

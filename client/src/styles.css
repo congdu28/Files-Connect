@@ -18,6 +18,8 @@
   --accent-soft: rgba(0, 122, 255, 0.12);
   --ok: #34c759;
   --ok-soft: rgba(52, 199, 89, 0.14);
+  --warn: #ff9500;
+  --warn-soft: rgba(255, 149, 0, 0.14);
   --err: #ff3b30;
   --err-soft: rgba(255, 59, 48, 0.12);
   --ring-stroke: rgba(0, 122, 255, 0.15);
@@ -46,6 +48,8 @@
   --accent-soft: rgba(10, 132, 255, 0.2);
   --ok: #30d158;
   --ok-soft: rgba(48, 209, 88, 0.18);
+  --warn: #ff9f0a;
+  --warn-soft: rgba(255, 159, 10, 0.2);
   --err: #ff453a;
   --err-soft: rgba(255, 69, 58, 0.18);
   --ring-stroke: rgba(10, 132, 255, 0.22);
@@ -65,6 +69,33 @@
 * {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+button,
+a,
+select,
+input,
+[role='button'] {
+  touch-action: manipulation;
+}
+
+/* Sleek macOS-style thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--bg-subtle-hover);
+  border-radius: 999px;
 }
 
 html,
@@ -394,17 +425,78 @@ textarea {
 
 .radar-sweep {
   position: absolute;
-  width: 560px;
-  height: 560px;
+  width: 580px;
+  height: 580px;
   border-radius: 50%;
   background: conic-gradient(
     from 0deg,
     transparent 0deg,
-    var(--accent-soft) 45deg,
-    transparent 95deg
+    var(--accent-soft) 52deg,
+    transparent 110deg
   );
-  opacity: 0.45;
-  animation: sweepSpin 6.5s linear infinite;
+  opacity: 0.65;
+  animation: sweepSpin 5.5s linear infinite;
+}
+
+.radar-sonar-burst {
+  position: absolute;
+  width: 140px;
+  height: 140px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  opacity: 0;
+  animation: sonarBurst 0.9s var(--spring) forwards;
+}
+
+@keyframes sonarBurst {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(4.2);
+    opacity: 0;
+  }
+}
+
+.radar-ping-dot {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 12px var(--accent);
+  opacity: 0;
+  animation: pingBlip 4.4s ease-in-out infinite;
+}
+
+.radar-ping-dot--1 {
+  transform: translate(-115px, -84px);
+  animation-delay: 0.4s;
+}
+
+.radar-ping-dot--2 {
+  transform: translate(136px, -42px);
+  animation-delay: 1.9s;
+}
+
+.radar-ping-dot--3 {
+  transform: translate(-72px, 118px);
+  animation-delay: 3.1s;
+}
+
+@keyframes pingBlip {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  25%,
+  45% {
+    opacity: 0.72;
+  }
+  70% {
+    opacity: 0;
+  }
 }
 
 @keyframes sweepSpin {
@@ -502,13 +594,29 @@ textarea {
 
 .transport-note {
   margin: 0;
-  padding: 5px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 14px;
   border-radius: 999px;
   background: var(--bg-subtle);
-  font-size: 0.8rem;
+  font-size: 0.82rem;
+  font-weight: 500;
   color: var(--text-secondary);
   line-height: 1.4;
   max-width: 600px;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.transport-note--p2p {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.transport-note--relay {
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 
 /* Rich Staged Files Tray */
@@ -563,6 +671,8 @@ textarea {
   align-items: center;
   gap: 8px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
   padding-bottom: 2px;
 }
 
@@ -750,9 +860,11 @@ textarea {
   }
 }
 
-.peer-node:hover {
-  background: var(--bg-subtle);
-  transform: translateY(-2px);
+@media (hover: hover) and (pointer: fine) {
+  .peer-node:hover {
+    background: var(--bg-subtle);
+    transform: translateY(-3px);
+  }
 }
 
 .peer-node--drag {
@@ -796,17 +908,60 @@ textarea {
   inset: -4px;
   border-radius: 50%;
   border: 2px solid var(--accent);
-  opacity: 0.5;
-  animation: peerHaloPulse 1.6s ease-out infinite;
+  opacity: 0;
+  animation: peerHaloPulse 1.7s var(--spring) infinite;
+}
+
+.peer-pulse-halo--2 {
+  animation-delay: 0.85s;
+}
+
+.peer-pulse-halo--in {
+  border-color: var(--ok);
+  animation-name: peerHaloConverge;
+}
+
+.peer-complete-ripple {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 2.5px solid var(--ok);
+  opacity: 0;
+  animation: completeRipple 0.75s var(--spring) forwards;
 }
 
 @keyframes peerHaloPulse {
   0% {
-    transform: scale(0.94);
+    transform: scale(0.92);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.36);
+    opacity: 0;
+  }
+}
+
+@keyframes peerHaloConverge {
+  0% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+  30% {
     opacity: 0.65;
   }
   100% {
-    transform: scale(1.25);
+    transform: scale(0.9);
+    opacity: 0;
+  }
+}
+
+@keyframes completeRipple {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.42);
     opacity: 0;
   }
 }
@@ -836,6 +991,15 @@ textarea {
 .peer-ring-dot {
   fill: var(--accent);
   filter: drop-shadow(0 0 4px var(--accent));
+}
+
+.peer-node--receiving .peer-ring-fill {
+  stroke: var(--ok);
+}
+
+.peer-node--receiving .peer-ring-dot {
+  fill: var(--ok);
+  filter: drop-shadow(0 0 4px var(--ok));
 }
 
 .peer-node--completed .peer-ring-fill {
@@ -945,8 +1109,13 @@ textarea {
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 0.74rem;
+  font-size: 0.78rem;
   font-weight: 600;
+}
+
+.peer-speed-pill--receive {
+  background: var(--ok-soft);
+  color: var(--ok);
 }
 
 .peer-text-pill {
@@ -1098,14 +1267,14 @@ textarea {
 .auto-accept-card {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 12px;
-  border-radius: 16px;
+  gap: 11px;
+  padding: 7px 12px 7px 8px;
+  border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--bg-solid);
   color: var(--text);
   cursor: pointer;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
   transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.16s var(--spring);
 }
 
@@ -1114,12 +1283,19 @@ textarea {
 }
 
 .auto-accept-card:active {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
-.auto-accept-card svg {
-  color: var(--text-secondary);
+.auto-accept-icon-badge {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
   flex-shrink: 0;
+  transition: background-color 0.22s ease, color 0.22s ease, box-shadow 0.22s ease;
 }
 
 .auto-accept-card--on {
@@ -1127,37 +1303,21 @@ textarea {
   border-color: var(--ok);
 }
 
-.auto-accept-card--on svg {
-  color: var(--ok);
-}
-
-.auto-accept-meta {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  line-height: 1.2;
-  text-align: left;
+.auto-accept-card--on .auto-accept-icon-badge {
+  background: var(--ok);
+  color: #ffffff;
+  box-shadow: 0 0 14px var(--ok-soft);
 }
 
 .auto-accept-title {
-  font-size: 0.85rem;
+  font-size: 0.86rem;
   font-weight: 600;
-}
-
-.auto-accept-state {
-  font-size: 0.74rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.auto-accept-card--on .auto-accept-state {
-  color: var(--ok);
 }
 
 .ios-switch {
   position: relative;
-  width: 42px;
-  height: 24px;
+  width: 46px;
+  height: 26px;
   border-radius: 999px;
   background: var(--bg-subtle-hover);
   transition: background-color 0.22s var(--spring);
@@ -1172,16 +1332,16 @@ textarea {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: #ffffff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.26);
   transition: transform 0.22s var(--spring);
 }
 
 .auto-accept-card--on .ios-switch-thumb {
-  transform: translateX(18px);
+  transform: translateX(20px);
 }
 
 /* Global Drag & Drop Overlay */
@@ -1303,6 +1463,8 @@ textarea {
 
 .transfer-items {
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 10px 12px 12px;
   display: flex;
   flex-direction: column;
@@ -1547,14 +1709,25 @@ textarea {
 }
 
 .incoming-icon-badge {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
+  position: relative;
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
   display: grid;
   place-items: center;
   background: var(--accent-soft);
   color: var(--accent);
   flex-shrink: 0;
+}
+
+.incoming-icon-badge--pulse::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 16px;
+  border: 2px solid var(--accent);
+  opacity: 0;
+  animation: peerHaloPulse 1.8s var(--spring) infinite;
 }
 
 .modal-title-icon h3 {
@@ -1735,6 +1908,8 @@ textarea {
   padding: 0;
   max-height: 220px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1960,6 +2135,8 @@ textarea {
     width: 100%;
     max-height: 90dvh;
     overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
     border-radius: 24px 24px 0 0;
     padding: 10px 18px max(22px, env(safe-area-inset-bottom));
     animation: sheetSlideUp 0.28s var(--spring);
@@ -1982,16 +2159,40 @@ textarea {
   }
 }
 
+@media (max-width: 400px) {
+  .empty-radar {
+    padding: 22px 16px;
+  }
+
+  .empty-radar-actions .btn {
+    width: 100%;
+  }
+
+  .transport-note {
+    font-size: 0.76rem;
+    padding: 5px 10px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
   .ring,
   .radar-sweep,
+  .radar-sonar-burst,
+  .radar-ping-dot,
   .ambient-orb,
   .peer-pulse-halo,
+  .peer-complete-ripple,
+  .incoming-icon-badge--pulse::after,
   .peer-node,
   .empty-radar,
   .staged-tray,
   .modal-card,
   .toast-banner,
+  .spin,
   .progress-fill--shimmer::after {
     animation: none !important;
     transition: none !important;
