@@ -22,7 +22,18 @@ export function RoomPairModal({
 }: RoomPairModalProps) {
   const [roomInput, setRoomInput] = useState('');
   const [copiedRoom, setCopiedRoom] = useState(false);
+  const [confirmingLeave, setConfirmingLeave] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!open || !customRoom) {
+      setConfirmingLeave(false);
+      return;
+    }
+    if (!confirmingLeave) return;
+    const timer = window.setTimeout(() => setConfirmingLeave(false), 4500);
+    return () => window.clearTimeout(timer);
+  }, [open, customRoom, confirmingLeave]);
 
   useEffect(() => {
     return () => {
@@ -160,35 +171,60 @@ export function RoomPairModal({
                   {copiedRoom ? <Check size={14} /> : <Copy size={14} />}
                 </button>
 
-                <div className="room-actions-inline">
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={handleCreateRandomRoom}
-                    title="Tạo mã phòng ngẫu nhiên mới"
-                  >
-                    <Shuffle size={14} />
-                    <span>Đổi mã</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={onOpenQr}
-                    title="Hiển thị mã QR của phòng này"
-                  >
-                    <QrCode size={14} />
-                    <span>Mã QR</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger-soft btn-sm"
-                    onClick={onLeaveRoom}
-                    title="Rời phòng hiện tại"
-                  >
-                    <LogOut size={14} />
-                    <span>Rời phòng</span>
-                  </button>
-                </div>
+                {confirmingLeave ? (
+                  <div className="room-leave-confirm" role="group" aria-label="Xác nhận rời phòng">
+                    <span className="transfer-confirm-label">Rời phòng này?</span>
+                    <div className="transfer-confirm-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        onClick={() => setConfirmingLeave(false)}
+                      >
+                        Không
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger-solid btn-xs"
+                        onClick={() => {
+                          setConfirmingLeave(false);
+                          onLeaveRoom();
+                        }}
+                      >
+                        Rời phòng
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="room-actions-inline">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={handleCreateRandomRoom}
+                      title="Tạo mã phòng ngẫu nhiên mới"
+                    >
+                      <Shuffle size={14} />
+                      <span>Đổi mã</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={onOpenQr}
+                      title="Hiển thị mã QR của phòng này"
+                    >
+                      <QrCode size={14} />
+                      <span>Mã QR</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger-soft btn-sm"
+                      onClick={() => setConfirmingLeave(true)}
+                      title="Rời phòng hiện tại"
+                    >
+                      <LogOut size={14} />
+                      <span>Rời phòng</span>
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <button

@@ -892,6 +892,24 @@ textarea {
   transform: scale(0.95);
 }
 
+.room-banner-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--bg-elevated);
+  border: 1px solid rgba(255, 59, 48, 0.28);
+  animation: fadeSlideUp 0.16s var(--ease-out) both;
+}
+
+.room-banner-confirm-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--danger);
+  white-space: nowrap;
+}
+
 .stage-subtitle {
   margin: 0;
   font-size: 0.98rem;
@@ -2536,6 +2554,18 @@ textarea {
 
 .room-actions-inline .btn svg {
   flex-shrink: 0;
+}
+
+.room-leave-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 59, 48, 0.08);
+  border: 1px solid rgba(255, 59, 48, 0.24);
+  animation: fadeSlideUp 0.16s var(--ease-out) both;
 }
 
 .join-room-form {
