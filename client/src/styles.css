@@ -383,10 +383,37 @@ textarea {
   height: 26px;
 }
 
-.qr-cta-btn {
-  padding: 8px 18px;
+.btn-label-full {
+  display: inline;
+}
+
+.btn-label-short {
+  display: none;
+}
+
+.room-cta-btn {
+  padding: 8px 15px;
   min-height: 40px;
-  font-size: 0.92rem;
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+.room-cta-btn--active {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-color: rgba(47, 184, 88, 0.38);
+  font-weight: 700;
+}
+
+.room-cta-btn--active:hover:not(:disabled) {
+  background: rgba(47, 184, 88, 0.22);
+}
+
+.qr-cta-btn {
+  padding: 8px 16px;
+  min-height: 40px;
+  font-size: 0.9rem;
+  white-space: nowrap;
 }
 
 .room-dot-badge {
@@ -765,6 +792,15 @@ textarea {
   flex-shrink: 0;
 }
 
+.room-live-dot--sm {
+  width: 7px;
+  height: 7px;
+}
+
+.room-live-dot--sm::after {
+  inset: -3px;
+}
+
 .room-live-dot::after {
   content: '';
   position: absolute;
@@ -1038,7 +1074,7 @@ textarea {
 
 /* Empty Radar */
 .empty-radar {
-  max-width: 400px;
+  max-width: 480px;
   width: 100%;
   text-align: center;
   padding: 28px 24px;
@@ -1082,10 +1118,14 @@ textarea {
 }
 
 .empty-radar-actions {
-  display: flex;
-  justify-content: center;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-  flex-wrap: wrap;
+}
+
+.empty-radar-actions .btn {
+  width: 100%;
+  white-space: nowrap;
 }
 
 .empty-radar-tip {
@@ -2124,6 +2164,10 @@ textarea {
   width: min(680px, 100%);
 }
 
+.modal-card--qr {
+  width: min(460px, 100%);
+}
+
 .sheet-grabber {
   display: none;
 }
@@ -2205,7 +2249,62 @@ textarea {
   font-weight: 600;
 }
 
-/* QR Pair Modal */
+/* QR Pair & Room Pair Modals */
+.qr-modal-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.qr-room-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--ok-soft);
+  border: 1px solid rgba(47, 184, 88, 0.35);
+  color: var(--ok);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.room-modal-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.room-code-input {
+  letter-spacing: 0.14em;
+  font-weight: 700;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+.modal-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-tertiary);
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.modal-divider::before,
+.modal-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.modal-switch-row {
+  padding-top: 8px;
+  border-top: 0.5px solid var(--border);
+}
+
 .qr-grid {
   display: grid;
   grid-template-columns: 232px 1fr;
@@ -2349,6 +2448,16 @@ textarea {
   gap: 8px;
 }
 
+.join-room-form .input-field {
+  min-width: 0;
+  flex: 1;
+}
+
+.join-room-form .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 /* Offer & Text Modals */
 .offer-file-list {
   list-style: none;
@@ -2483,8 +2592,14 @@ textarea {
   }
 }
 
-/* Responsive Breakpoints */
-@media (max-width: 760px) {
+/* Responsive Breakpoints (4 tiers: Desktop >=1025px, Tablet 768-1024px, Large Mobile 481-767px, Small Mobile <=480px) */
+
+/* 2. Tablet (768px - 1024px) */
+@media (max-width: 1024px) {
+  .topbar {
+    padding: max(10px, env(safe-area-inset-top)) 16px 10px;
+  }
+
   .topbar-center {
     display: none;
   }
@@ -2492,28 +2607,91 @@ textarea {
   .stage-segmented-mobile {
     display: inline-flex;
   }
+
+  .main-content {
+    padding: 14px 16px 24px;
+  }
+
+  .radar-stage {
+    padding: 22px 18px 18px;
+    min-height: calc(100dvh - 148px);
+  }
+
+  .peers-grid {
+    grid-template-columns: repeat(auto-fit, minmax(148px, 178px));
+    gap: 20px 14px;
+  }
+
+  .transfer-panel {
+    width: min(380px, calc(100vw - 32px));
+    right: 16px;
+  }
+
+  .modal-card {
+    max-height: 88dvh;
+    overflow-y: auto;
+  }
 }
 
-@media (max-width: 680px) {
+/* 3. Large Mobile / Phablet (481px - 767px) */
+@media (max-width: 767px) {
   .topbar {
-    padding: max(10px, env(safe-area-inset-top)) 14px 10px;
+    padding: max(9px, env(safe-area-inset-top)) 12px 9px;
+  }
+
+  .topbar-inner {
+    gap: 8px;
+  }
+
+  .brand-icon {
+    width: 30px;
+    height: 30px;
+  }
+
+  .brand-title {
+    font-size: 0.98rem;
+  }
+
+  .topbar-actions {
+    gap: 6px;
+  }
+
+  .btn-label-full {
+    display: none;
+  }
+
+  .btn-label-short {
+    display: inline;
+  }
+
+  .icon-pill-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .qr-cta-btn,
+  .room-cta-btn {
+    padding: 7px 12px;
+    min-height: 36px;
+    font-size: 0.84rem;
+    gap: 6px;
   }
 
   .btn {
     padding: 8px 14px;
-    min-height: 36px;
-    font-size: 0.84rem;
+    min-height: 38px;
+    font-size: 0.85rem;
   }
 
   .btn-sm {
     padding: 6px 11px;
-    min-height: 32px;
-    font-size: 0.78rem;
+    min-height: 34px;
+    font-size: 0.8rem;
   }
 
   .segmented-btn {
-    padding: 5px 11px;
-    font-size: 0.76rem;
+    padding: 6px 12px;
+    font-size: 0.8rem;
   }
 
   .peer-text-pill {
@@ -2532,20 +2710,20 @@ textarea {
   }
 
   .main-content {
-    padding: 12px 12px 24px;
+    padding: 10px 12px 22px;
     gap: 10px;
   }
 
   .radar-stage {
-    border-radius: 24px;
-    padding: 18px 12px 14px;
-    min-height: calc(100dvh - 156px);
+    border-radius: 22px;
+    padding: 16px 12px 14px;
+    min-height: calc(100dvh - 146px);
   }
 
   .room-banner {
     border-radius: 20px;
     width: 100%;
-    max-width: 340px;
+    max-width: 360px;
     padding: 8px 10px;
     gap: 8px;
   }
@@ -2594,7 +2772,8 @@ textarea {
   }
 
   .modal-card,
-  .modal-card--wide {
+  .modal-card--wide,
+  .modal-card--qr {
     width: 100%;
     max-height: 90dvh;
     overflow-y: auto;
@@ -2622,18 +2801,132 @@ textarea {
   }
 }
 
-@media (max-width: 400px) {
+/* 4. Small Mobile (<= 480px) */
+@media (max-width: 480px) {
+  .topbar {
+    padding: max(8px, env(safe-area-inset-top)) 10px 8px;
+  }
+
+  .brand {
+    gap: 7px;
+  }
+
+  .brand-icon {
+    width: 28px;
+    height: 28px;
+  }
+
+  .brand-title {
+    font-size: 0.88rem;
+  }
+
+  .topbar-actions {
+    gap: 5px;
+  }
+
+  .icon-pill-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .qr-cta-btn,
+  .room-cta-btn {
+    padding: 6px 10px;
+    min-height: 34px;
+    font-size: 0.78rem;
+    gap: 4px;
+  }
+
+  .stage-segmented-mobile {
+    width: 100%;
+    max-width: 340px;
+  }
+
+  .stage-segmented-mobile .segmented-btn {
+    flex: 1;
+    padding: 6px 8px;
+    font-size: 0.76rem;
+  }
+
   .empty-radar {
-    padding: 22px 16px;
+    padding: 20px 14px;
+    border-radius: 20px;
+  }
+
+  .empty-radar-actions {
+    gap: 8px;
   }
 
   .empty-radar-actions .btn {
-    width: 100%;
+    padding: 8px 10px;
+    font-size: 0.8rem;
+    gap: 6px;
   }
 
   .transport-note {
     font-size: 0.76rem;
     padding: 5px 10px;
+  }
+
+  .peer-avatar-wrap,
+  .peer-ring-svg {
+    width: 76px;
+    height: 76px;
+  }
+
+  .peer-avatar-circle {
+    width: 60px;
+    height: 60px;
+  }
+
+  .peer-name {
+    font-size: 0.92rem;
+  }
+
+  .peer-sub,
+  .peer-live-status {
+    font-size: 0.76rem;
+  }
+
+  .qr-image {
+    width: 172px;
+    height: 172px;
+  }
+
+  .qr-placeholder {
+    width: 192px;
+    height: 192px;
+  }
+
+  .active-room-box {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .room-actions-inline {
+    flex-wrap: wrap;
+  }
+
+  .room-actions-inline .btn {
+    flex: 1;
+  }
+
+  .app-footer-inner {
+    font-size: 0.74rem;
+    padding: 5px 12px;
+  }
+}
+
+/* Narrow phones safety (320px - 360px) */
+@media (max-width: 360px) {
+  .brand-title {
+    display: none;
+  }
+}
+
+@media (max-width: 340px) {
+  .empty-radar-actions {
+    grid-template-columns: 1fr;
   }
 }
 

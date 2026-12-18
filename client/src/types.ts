@@ -23,6 +23,7 @@ export interface DownloadedFileLink {
   name: string;
   size: number;
   url: string;
+  opfsFileName?: string;
 }
 
 export type TransferDirection = 'send' | 'receive';

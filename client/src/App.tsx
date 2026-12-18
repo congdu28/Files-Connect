@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Moon, QrCode, Sun, UploadCloud, Volume2, VolumeX } from 'lucide-react';
+import { Hash, Moon, QrCode, Sun, UploadCloud, Volume2, VolumeX } from 'lucide-react';
 import { IncomingFileModal, IncomingTextModal, SendTextModal } from './components/IncomingModal';
 import { QrPairModal } from './components/QrPairModal';
 import { RadarStage } from './components/RadarStage';
+import { RoomPairModal } from './components/RoomPairModal';
 import { TransferList } from './components/TransferList';
 import { receiveFilesViaRelay, sendFilesViaRelay } from './services/relayTransfer';
+import { cleanupStaleOpfsFiles, deleteOpfsTempFile } from './services/opfsStorage';
 import { SignalingClient } from './services/signalingClient';
 import {
   hasTurnConfigured,
@@ -115,6 +117,7 @@ export default function App() {
   const [maxRelayFileBytes, setMaxRelayFileBytes] = useState<number | null>(null);
 
   const [qrOpen, setQrOpen] = useState(false);
+  const [roomOpen, setRoomOpen] = useState(false);
   const [textTargetPeers, setTextTargetPeers] = useState<PeerInfo[]>([]);
   const [textPrefill, setTextPrefill] = useState<string>('');
   const [incomingOffers, setIncomingOffers] = useState<IncomingOffer[]>([]);
@@ -147,6 +150,7 @@ export default function App() {
 
   useEffect(() => {
     void prefetchIceServers();
+    void cleanupStaleOpfsFiles();
     fetch('/api/info')
       .then((res) => res.json() as Promise<ServerInfo>)
       .then((info) => {
@@ -246,6 +250,9 @@ export default function App() {
         for (const dl of item.downloadLinks) {
           if (dl.url.startsWith('blob:')) {
             URL.revokeObjectURL(dl.url);
+          }
+          if (dl.opfsFileName) {
+            void deleteOpfsTempFile(dl.opfsFileName);
           }
         }
       }
@@ -949,6 +956,9 @@ export default function App() {
           if (dl.url.startsWith('blob:')) {
             URL.revokeObjectURL(dl.url);
           }
+          if (dl.opfsFileName) {
+            void deleteOpfsTempFile(dl.opfsFileName);
+          }
         }
       }
       return prev.filter((t) => t.id !== transferId);
@@ -969,6 +979,9 @@ export default function App() {
           for (const dl of item.downloadLinks) {
             if (dl.url.startsWith('blob:')) {
               URL.revokeObjectURL(dl.url);
+            }
+            if (dl.opfsFileName) {
+              void deleteOpfsTempFile(dl.opfsFileName);
             }
           }
         }
@@ -1094,12 +1107,49 @@ export default function App() {
 
             <button
               type="button"
-              className="btn btn-primary qr-cta-btn"
-              onClick={() => setQrOpen(true)}
+              className={`btn room-cta-btn ${customRoom ? 'room-cta-btn--active' : 'btn-secondary'}`}
+              onClick={() => {
+                setQrOpen(false);
+                setRoomOpen(true);
+              }}
+              aria-label={
+                customRoom
+                  ? `Đang trong phòng ${customRoom} — quản lý phòng`
+                  : 'Nhập hoặc tạo mã phòng'
+              }
+              title={
+                customRoom
+                  ? `Đang trong phòng ${customRoom} — bấm để quản lý`
+                  : 'Nhập hoặc tạo mã phòng 6 ký tự'
+              }
             >
-              <QrCode size={16} />
-              <span>QR</span>
-              {customRoom && <span className="room-dot-badge">{customRoom}</span>}
+              {customRoom ? (
+                <>
+                  <span className="room-live-dot room-live-dot--sm" aria-hidden="true" />
+                  <span className="tabular-nums">{customRoom}</span>
+                </>
+              ) : (
+                <>
+                  <Hash size={15} />
+                  <span className="btn-label-full">Nhập phòng</span>
+                  <span className="btn-label-short">Phòng</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-primary qr-cta-btn"
+              onClick={() => {
+                setRoomOpen(false);
+                setQrOpen(true);
+              }}
+              aria-label="Quét mã QR để kết nối"
+              title="Hiển thị mã QR để quét kết nối"
+            >
+              <QrCode size={15} />
+              <span className="btn-label-full">Mã QR</span>
+              <span className="btn-label-short">QR</span>
             </button>
           </div>
         </div>
@@ -1146,7 +1196,14 @@ export default function App() {
             setTextPrefill('');
             setTextTargetPeers(targetPeers);
           }}
-          onOpenQrModal={() => setQrOpen(true)}
+          onOpenQrModal={() => {
+            setRoomOpen(false);
+            setQrOpen(true);
+          }}
+          onOpenRoomModal={() => {
+            setQrOpen(false);
+            setRoomOpen(true);
+          }}
           onLeaveRoom={handleLeaveRoom}
         />
 
@@ -1212,8 +1269,22 @@ export default function App() {
         customRoom={customRoom}
         initialServerInfo={serverInfo}
         onClose={() => setQrOpen(false)}
+        onOpenRoom={() => {
+          setQrOpen(false);
+          setRoomOpen(true);
+        }}
+      />
+
+      <RoomPairModal
+        open={roomOpen}
+        customRoom={customRoom}
+        onClose={() => setRoomOpen(false)}
         onJoinRoom={handleJoinRoom}
         onLeaveRoom={handleLeaveRoom}
+        onOpenQr={() => {
+          setRoomOpen(false);
+          setQrOpen(true);
+        }}
       />
 
       <IncomingFileModal

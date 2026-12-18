@@ -8,6 +8,7 @@ import {
   Copy,
   FileIcon,
   FileUp,
+  Hash,
   Info,
   Laptop,
   LogOut,
@@ -50,6 +51,7 @@ interface RadarStageProps {
   onClearStagedFiles: () => void;
   onOpenTextModal: (targetPeers: PeerInfo[]) => void;
   onOpenQrModal: () => void;
+  onOpenRoomModal: () => void;
   onLeaveRoom: () => void;
 }
 
@@ -85,6 +87,7 @@ export function RadarStage({
   onClearStagedFiles,
   onOpenTextModal,
   onOpenQrModal,
+  onOpenRoomModal,
   onLeaveRoom
 }: RadarStageProps) {
   const peerFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -479,7 +482,11 @@ export function RadarStage({
               </button>
               <button type="button" className="btn btn-secondary" onClick={onOpenQrModal}>
                 <QrCode size={17} />
-                <span>Mã QR / Phòng</span>
+                <span>Mã QR</span>
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={onOpenRoomModal}>
+                <Hash size={17} />
+                <span>Nhập phòng</span>
               </button>
               <button
                 type="button"
@@ -497,7 +504,7 @@ export function RadarStage({
             </div>
             {deploymentMode === 'vercel' && !isCustomRoom && (
               <p className="empty-radar-tip">
-                Mẹo: Nếu 2 máy không tự thấy nhau (khác mạng hoặc IPv4/IPv6), hãy bấm <strong>Mã QR / Phòng</strong> để dùng chung mã 6 ký tự.
+                Mẹo: Nếu 2 máy không tự thấy nhau (khác mạng hoặc IPv4/IPv6), hãy bấm <strong>Nhập phòng</strong> để nhập/tạo mã 6 ký tự hoặc quét <strong>Mã QR</strong>.
               </p>
             )}
           </div>

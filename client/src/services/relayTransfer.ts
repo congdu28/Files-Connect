@@ -1,5 +1,6 @@
 import type { DownloadedFileLink, FileMeta } from '../types';
 import { SpeedTracker } from '../utils/format';
+import { createFileReceiveSink } from './opfsStorage';
 import { triggerBrowserDownload, type TransferProgress } from './webrtcTransfer';
 
 const STREAM_TO_DISK_THRESHOLD_BYTES = 250 * 1024 * 1024;
@@ -231,31 +232,47 @@ export async function receiveFilesViaRelay(
       }
 
       const reader = response.body.getReader();
-      const chunks: BlobPart[] = [];
+      const sink = await createFileReceiveSink(
+        meta.size,
+        meta.type || 'application/octet-stream'
+      );
       let fileReceived = 0;
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          chunks.push(value);
-          fileReceived += value.byteLength;
-          loadedPerFile[index] = Math.max(loadedPerFile[index], fileReceived);
-          emitProgress(index);
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            const chunkLen = value.byteLength;
+            const exactBuffer: ArrayBuffer =
+              value.byteOffset === 0 &&
+              value.byteLength === value.buffer.byteLength &&
+              value.buffer instanceof ArrayBuffer
+                ? value.buffer
+                : new Uint8Array(value).slice().buffer;
+
+            sink.writeAt(fileReceived, exactBuffer);
+            fileReceived += chunkLen;
+            loadedPerFile[index] = Math.max(loadedPerFile[index], fileReceived);
+            emitProgress(index);
+          }
         }
+
+        loadedPerFile[index] = Math.max(loadedPerFile[index], fileReceived);
+        emitProgress(index, true);
+
+        const finalized = await sink.finalize();
+        triggerBrowserDownload(finalized.url, meta.name);
+        onFileReady({
+          name: meta.name,
+          size: finalized.size,
+          url: finalized.url,
+          opfsFileName: finalized.opfsFileName
+        });
+      } catch (err) {
+        await sink.abort();
+        throw err;
       }
-
-      loadedPerFile[index] = Math.max(loadedPerFile[index], fileReceived);
-      emitProgress(index, true);
-
-      const blob = new Blob(chunks, { type: meta.type || 'application/octet-stream' });
-      const blobUrl = URL.createObjectURL(blob);
-      triggerBrowserDownload(blobUrl, meta.name);
-      onFileReady({
-        name: meta.name,
-        size: meta.size || blob.size,
-        url: blobUrl
-      });
     }, abortSignal);
   };
 
