@@ -24,8 +24,18 @@ export function QrPairModal({
   const [selectedIp, setSelectedIp] = useState<string>('');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [roomInput, setRoomInput] = useState<string>('');
-  const [copied, setCopied] = useState<boolean>(false);
+  const [copiedUrl, setCopiedUrl] = useState<boolean>(false);
+  const [copiedRoom, setCopiedRoom] = useState<boolean>(false);
   const [loadingInfo, setLoadingInfo] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -58,7 +68,10 @@ export function QrPairModal({
     const protocol = window.location.protocol;
     const currentPort = window.location.port || (serverInfo ? String(serverInfo.port) : '');
     const host =
-      selectedIp && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || /^\d+\.\d+\.\d+\.\d+$/.test(window.location.hostname))
+      selectedIp &&
+      (window.location.hostname === 'localhost' ||
+        window.location.hostname === '127.0.0.1' ||
+        /^\d+\.\d+\.\d+\.\d+$/.test(window.location.hostname))
         ? `${selectedIp}${currentPort ? `:${currentPort}` : ''}`
         : window.location.host;
 
@@ -76,7 +89,7 @@ export function QrPairModal({
       width: 240,
       margin: 2,
       color: {
-        dark: '#0f172a',
+        dark: '#1d1d1f',
         light: '#ffffff'
       }
     })
@@ -93,11 +106,20 @@ export function QrPairModal({
 
   if (!open) return null;
 
-  const handleCopy = async () => {
+  const handleCopyUrl = async () => {
     const ok = await copyToClipboard(targetUrl);
     if (ok) {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 1800);
+    }
+  };
+
+  const handleCopyRoom = async () => {
+    if (!customRoom) return;
+    const ok = await copyToClipboard(customRoom);
+    if (ok) {
+      setCopiedRoom(true);
+      window.setTimeout(() => setCopiedRoom(false), 1800);
     }
   };
 
@@ -118,22 +140,25 @@ export function QrPairModal({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card modal-card--wide" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-grabber" aria-hidden="true" />
         <div className="modal-header">
           <div>
-            <h3>Kết nối thiết bị qua QR & Mã phòng</h3>
+            <h3>Kết nối thiết bị</h3>
             <p className="modal-sub">
-              Quét bằng camera điện thoại để mở nhanh trong cùng Wi-Fi hoặc ghép cặp qua mã phòng.
+              Quét mã QR bằng camera điện thoại hoặc dùng mã phòng 6 ký tự.
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Đóng">
-            <X size={18} />
+            <X size={17} />
           </button>
         </div>
 
         <div className="qr-grid">
           <div className="qr-box-wrap">
             {qrDataUrl ? (
-              <img src={qrDataUrl} alt="QR kết nối Files Connect" className="qr-image" />
+              <div className="qr-frame">
+                <img src={qrDataUrl} alt="QR kết nối Files Connect" className="qr-image" />
+              </div>
             ) : (
               <div className="qr-placeholder">Đang tạo mã QR...</div>
             )}
@@ -142,9 +167,9 @@ export function QrPairModal({
               <code className="url-pill" title={targetUrl}>
                 {targetUrl}
               </code>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={handleCopy}>
-                {copied ? <Check size={15} /> : <Copy size={15} />}
-                <span>{copied ? 'Đã chép' : 'Sao chép'}</span>
+              <button type="button" className="btn btn-secondary btn-sm btn-full" onClick={handleCopyUrl}>
+                {copiedUrl ? <Check size={14} /> : <Copy size={14} />}
+                <span>{copiedUrl ? 'Đã sao chép liên kết' : 'Sao chép liên kết'}</span>
               </button>
             </div>
           </div>
@@ -153,7 +178,7 @@ export function QrPairModal({
             <div className="control-block">
               <label className="control-label">
                 <Wifi size={15} />
-                <span>Địa chỉ IP mạng LAN của máy chủ</span>
+                <span>Địa chỉ IP mạng Wi-Fi / LAN</span>
               </label>
               {loadingInfo && !serverInfo ? (
                 <p className="muted-text">Đang dò card mạng...</p>
@@ -171,7 +196,7 @@ export function QrPairModal({
                 </select>
               ) : (
                 <p className="muted-text">
-                  Đang dùng địa chỉ hiện tại ({window.location.host}). Nếu chạy trên máy tính, hãy kết nối Wi-Fi để hiện IP LAN.
+                  Đang dùng địa chỉ hiện tại ({window.location.host}).
                 </p>
               )}
             </div>
@@ -179,22 +204,28 @@ export function QrPairModal({
             <div className="control-block">
               <label className="control-label">
                 <Users size={15} />
-                <span>Phòng ghép cặp (dùng khi khác mạng hoặc Wi-Fi chặn LAN)</span>
+                <span>Phòng ghép cặp (khi khác mạng hoặc Wi-Fi chặn LAN)</span>
               </label>
 
               {customRoom ? (
                 <div className="active-room-box">
-                  <div>
-                    <span className="muted-text">Đang ở phòng:</span>
-                    <strong className="room-code-display">{customRoom}</strong>
-                  </div>
+                  <button
+                    type="button"
+                    className="room-code-btn"
+                    onClick={handleCopyRoom}
+                    title="Chạm để sao chép mã phòng"
+                  >
+                    <strong className="room-code-display tabular-nums">{customRoom}</strong>
+                    {copiedRoom ? <Check size={14} /> : <Copy size={14} />}
+                  </button>
+
                   <div className="room-actions-inline">
                     <button type="button" className="btn btn-secondary btn-sm" onClick={handleCreateRoom}>
-                      <RefreshCw size={14} />
+                      <RefreshCw size={13} />
                       <span>Đổi mã</span>
                     </button>
                     <button type="button" className="btn btn-ghost btn-sm" onClick={onLeaveRoom}>
-                      <Globe size={14} />
+                      <Globe size={13} />
                       <span>Về LAN</span>
                     </button>
                   </div>
@@ -219,7 +250,7 @@ export function QrPairModal({
                   className="btn btn-secondary"
                   disabled={roomInput.trim().length < 4}
                 >
-                  Tham gia
+                  Vào
                 </button>
               </form>
             </div>

@@ -1,28 +1,75 @@
-import { useState } from 'react';
-import { Check, Copy, Download, FileIcon, MessageSquareText, Send, X } from 'lucide-react';
-import type { IncomingOffer, IncomingText, PeerInfo } from '../types';
+import { useEffect, useState } from 'react';
+import {
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  FileArchive,
+  FileIcon,
+  FileText,
+  Film,
+  Image as ImageIcon,
+  MessageSquareText,
+  Music,
+  Send,
+  X
+} from 'lucide-react';
+import type { FileMeta, IncomingOffer, IncomingText, PeerInfo } from '../types';
 import { copyToClipboard } from '../utils/device';
 import { formatBytes } from '../utils/format';
 
+function SmartFileIcon({ file }: { file: FileMeta }) {
+  const type = file.type.toLowerCase();
+  const name = file.name.toLowerCase();
+
+  if (type.startsWith('image/') || /\.(png|jpe?g|gif|webp|heic|svg)$/.test(name)) {
+    return <ImageIcon size={17} />;
+  }
+  if (type.startsWith('video/') || /\.(mp4|mov|mkv|webm|avi)$/.test(name)) {
+    return <Film size={17} />;
+  }
+  if (type.startsWith('audio/') || /\.(mp3|wav|m4a|flac|aac|ogg)$/.test(name)) {
+    return <Music size={17} />;
+  }
+  if (/\.(zip|rar|7z|tar|gz|bz2)$/.test(name)) {
+    return <FileArchive size={17} />;
+  }
+  if (type.startsWith('text/') || /\.(pdf|docx?|xlsx?|pptx?|txt|md|json)$/.test(name)) {
+    return <FileText size={17} />;
+  }
+  return <FileIcon size={17} />;
+}
+
 interface IncomingFileModalProps {
   offer: IncomingOffer | null;
+  queueCount?: number;
   onAccept: (offer: IncomingOffer) => void;
   onReject: (offer: IncomingOffer) => void;
 }
 
-export function IncomingFileModal({ offer, onAccept, onReject }: IncomingFileModalProps) {
+export function IncomingFileModal({
+  offer,
+  queueCount = 0,
+  onAccept,
+  onReject
+}: IncomingFileModalProps) {
   if (!offer) return null;
 
   return (
     <div className="modal-backdrop">
       <div className="modal-card">
+        <div className="sheet-grabber" aria-hidden="true" />
         <div className="modal-header">
           <div className="modal-title-icon">
             <Download size={20} />
             <div>
-              <h3>Yêu cầu nhận file</h3>
+              <h3>
+                AirDrop • Nhận tệp
+                {queueCount > 1 && <span className="queue-badge">+{queueCount - 1} đang chờ</span>}
+              </h3>
               <p className="modal-sub">
-                Từ <strong>{offer.peerName}</strong> • Tổng {formatBytes(offer.totalBytes)}
+                Từ <strong>{offer.peerName}</strong> •{' '}
+                <span className="tabular-nums">{formatBytes(offer.totalBytes)}</span>
               </p>
             </div>
           </div>
@@ -31,22 +78,24 @@ export function IncomingFileModal({ offer, onAccept, onReject }: IncomingFileMod
         <ul className="offer-file-list">
           {offer.files.map((file, idx) => (
             <li key={`${file.name}-${idx}`} className="offer-file-item">
-              <FileIcon size={16} />
+              <span className="offer-file-icon">
+                <SmartFileIcon file={file} />
+              </span>
               <span className="offer-file-name" title={file.name}>
                 {file.name}
               </span>
-              <span className="offer-file-size">{formatBytes(file.size)}</span>
+              <span className="offer-file-size tabular-nums">{formatBytes(file.size)}</span>
             </li>
           ))}
         </ul>
 
-        <div className="modal-footer">
-          <button type="button" className="btn btn-ghost" onClick={() => onReject(offer)}>
+        <div className="modal-footer modal-footer--split">
+          <button type="button" className="btn btn-secondary" onClick={() => onReject(offer)}>
             Từ chối
           </button>
           <button type="button" className="btn btn-primary" onClick={() => onAccept(offer)}>
             <Check size={16} />
-            <span>Chấp nhận & Lưu</span>
+            <span>Chấp nhận</span>
           </button>
         </div>
       </div>
@@ -62,7 +111,19 @@ interface IncomingTextModalProps {
 export function IncomingTextModal({ incomingText, onClose }: IncomingTextModalProps) {
   const [copied, setCopied] = useState(false);
 
+  useEffect(() => {
+    if (!incomingText) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [incomingText, onClose]);
+
   if (!incomingText) return null;
+
+  const trimmed = incomingText.text.trim();
+  const isHttpUrl = /^https?:\/\/\S+$/i.test(trimmed);
 
   const handleCopy = async () => {
     const ok = await copyToClipboard(incomingText.text);
@@ -75,28 +136,40 @@ export function IncomingTextModal({ incomingText, onClose }: IncomingTextModalPr
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-grabber" aria-hidden="true" />
         <div className="modal-header">
           <div className="modal-title-icon">
             <MessageSquareText size={20} />
             <div>
-              <h3>Văn bản từ {incomingText.peerName}</h3>
+              <h3>Tin nhắn từ {incomingText.peerName}</h3>
               <p className="modal-sub">Nhận qua kết nối tức thì</p>
             </div>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Đóng">
-            <X size={18} />
+            <X size={17} />
           </button>
         </div>
 
         <pre className="received-text-box">{incomingText.text}</pre>
 
         <div className="modal-footer">
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
             Đóng
           </button>
+          {isHttpUrl && (
+            <a
+              href={trimmed}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn-secondary"
+            >
+              <ExternalLink size={15} />
+              <span>Mở liên kết</span>
+            </a>
+          )}
           <button type="button" className="btn btn-primary" onClick={handleCopy}>
             {copied ? <Check size={16} /> : <Copy size={16} />}
-            <span>{copied ? 'Đã sao chép' : 'Sao chép nội dung'}</span>
+            <span>{copied ? 'Đã sao chép' : 'Sao chép'}</span>
           </button>
         </div>
       </div>
@@ -106,36 +179,60 @@ export function IncomingTextModal({ incomingText, onClose }: IncomingTextModalPr
 
 interface SendTextModalProps {
   peer: PeerInfo | null;
+  initialText?: string;
   onClose: () => void;
   onSend: (peer: PeerInfo, text: string) => void;
 }
 
-export function SendTextModal({ peer, onClose, onSend }: SendTextModalProps) {
-  const [text, setText] = useState('');
+export function SendTextModal({
+  peer,
+  initialText = '',
+  onClose,
+  onSend
+}: SendTextModalProps) {
+  const [text, setText] = useState(initialText);
+
+  useEffect(() => {
+    setText(initialText);
+  }, [peer, initialText]);
+
+  useEffect(() => {
+    if (!peer) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [peer, onClose]);
 
   if (!peer) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitText = () => {
     if (!text.trim()) return;
     onSend(peer, text.trim());
     setText('');
     onClose();
   };
 
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    submitText();
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-grabber" aria-hidden="true" />
         <div className="modal-header">
           <div className="modal-title-icon">
             <MessageSquareText size={20} />
             <div>
-              <h3>Gửi văn bản tới {peer.displayName}</h3>
-              <p className="modal-sub">Tiện gửi link, ghi chú hoặc mật khẩu Wi-Fi</p>
+              <h3>Gửi tới {peer.displayName}</h3>
+              <p className="modal-sub">Nhấn Ctrl/⌘ + Enter để gửi nhanh</p>
             </div>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Đóng">
-            <X size={18} />
+            <X size={17} />
           </button>
         </div>
 
@@ -143,13 +240,19 @@ export function SendTextModal({ peer, onClose, onSend }: SendTextModalProps) {
           <textarea
             className="textarea-field"
             rows={5}
-            placeholder="Nhập hoặc dán nội dung muốn gửi..."
+            placeholder="Nhập hoặc dán liên kết, ghi chú, mật khẩu Wi-Fi..."
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                e.preventDefault();
+                submitText();
+              }
+            }}
             autoFocus
           />
-          <div className="modal-footer">
-            <button type="button" className="btn btn-ghost" onClick={onClose}>
+          <div className="modal-footer modal-footer--split">
+            <button type="button" className="btn btn-secondary" onClick={onClose}>
               Hủy
             </button>
             <button type="submit" className="btn btn-primary" disabled={!text.trim()}>

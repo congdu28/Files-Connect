@@ -4,8 +4,8 @@
   "description": "Truyền file nhanh giữa các thiết bị qua Wi-Fi LAN và WebRTC P2P",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b1120",
-  "theme_color": "#0b1120",
+  "background_color": "#f5f5f7",
+  "theme_color": "#007aff",
   "icons": [
     {
       "src": "/icon.svg",

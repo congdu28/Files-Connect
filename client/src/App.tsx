@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Pencil, QrCode, Radio, Zap } from 'lucide-react';
+import { Moon, QrCode, Sun, UploadCloud } from 'lucide-react';
 import { IncomingFileModal, IncomingTextModal, SendTextModal } from './components/IncomingModal';
 import { QrPairModal } from './components/QrPairModal';
 import { RadarStage } from './components/RadarStage';
@@ -25,6 +25,10 @@ import {
   saveDeviceName
 } from './utils/device';
 
+type ThemeMode = 'light' | 'dark';
+
+const THEME_STORAGE_KEY = 'files_connect_theme';
+
 interface ActiveSessionHandle {
   mode: ActiveTransport;
   rtc?: WebRtcTransferSession;
@@ -36,6 +40,19 @@ interface ActiveSessionHandle {
   fallbackTriggered?: boolean;
 }
 
+function getInitialTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+    return 'dark';
+  }
+  return 'light';
+}
+
 export default function App() {
   const profile = useMemo(() => detectDeviceProfile(), []);
   const initialRoom = useMemo(() => {
@@ -44,10 +61,8 @@ export default function App() {
     return r ? r.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') : null;
   }, []);
 
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [deviceName, setDeviceName] = useState<string>(() => getStoredDeviceName(profile.os));
-  const [editingName, setEditingName] = useState(false);
-  const [nameDraft, setNameDraft] = useState(deviceName);
-
   const [connected, setConnected] = useState(false);
   const [peers, setPeers] = useState<PeerInfo[]>([]);
   const [customRoom, setCustomRoom] = useState<string | null>(initialRoom);
@@ -55,15 +70,28 @@ export default function App() {
 
   const [qrOpen, setQrOpen] = useState(false);
   const [textTargetPeer, setTextTargetPeer] = useState<PeerInfo | null>(null);
+  const [textPrefill, setTextPrefill] = useState<string>('');
   const [incomingOffers, setIncomingOffers] = useState<IncomingOffer[]>([]);
   const [incomingText, setIncomingText] = useState<IncomingText | null>(null);
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
+  const [stagedFiles, setStagedFiles] = useState<File[]>([]);
+  const [globalDragActive, setGlobalDragActive] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const signalingRef = useRef<SignalingClient | null>(null);
   const sessionsRef = useRef<Map<string, ActiveSessionHandle>>(new Map());
   const peersRef = useRef<PeerInfo[]>([]);
+  const dragDepthRef = useRef(0);
   peersRef.current = peers;
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -209,7 +237,7 @@ export default function App() {
             transferId,
             transport: 'relay'
           });
-          showToast('WebRTC bị chặn, tự động chuyển sang LAN Direct');
+          showToast('Chuyển tự động sang LAN Direct để ổn định hơn');
           await startSenderRelay(transferId, files);
           return;
         }
@@ -311,7 +339,12 @@ export default function App() {
         }
         case 'transport-fallback': {
           const session = sessionsRef.current.get(msg.transferId);
-          if (session && session.direction === 'receive' && session.meta && !session.fallbackTriggered) {
+          if (
+            session &&
+            session.direction === 'receive' &&
+            session.meta &&
+            !session.fallbackTriggered
+          ) {
             session.fallbackTriggered = true;
             session.rtc?.cancel();
             void startReceiverRelay(msg.transferId, session.meta);
@@ -353,9 +386,7 @@ export default function App() {
             })
             .catch((err) => {
               if (session.fallbackTriggered) return;
-              if (err instanceof WebRtcFallbackError) {
-                return;
-              }
+              if (err instanceof WebRtcFallbackError) return;
               const errMsg = err instanceof Error ? err.message : 'Lỗi nhận WebRTC';
               if (!errMsg.includes('cancelled')) {
                 updateTransfer(msg.transferId, { status: 'error', errorMessage: errMsg });
@@ -391,7 +422,7 @@ export default function App() {
           break;
         }
         case 'text-ack': {
-          showToast('Đối phương đã nhận được văn bản!');
+          showToast('Đối phương đã nhận văn bản');
           break;
         }
         case 'error': {
@@ -417,64 +448,160 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleSaveDeviceName = () => {
-    const clean = saveDeviceName(nameDraft);
+  const handleRenameDevice = useCallback((rawName: string) => {
+    const clean = saveDeviceName(rawName);
     setDeviceName(clean);
-    setNameDraft(clean);
-    setEditingName(false);
     signalingRef.current?.updateProfile({ displayName: clean });
-  };
+  }, []);
 
-  const handleSendFilesToPeer = (peer: PeerInfo, files: File[]) => {
-    const signaling = signalingRef.current;
-    if (!signaling || !connected) {
-      showToast('Chưa kết nối tới server tín hiệu');
-      return;
-    }
+  const handleSendFilesToPeer = useCallback(
+    (peer: PeerInfo, files: File[]) => {
+      const signaling = signalingRef.current;
+      if (!signaling || !connected) {
+        showToast('Chưa kết nối tới máy chủ tín hiệu');
+        return;
+      }
 
-    const transferId = generateId(12);
-    const meta: FileMeta[] = files.map((f) => ({
-      name: f.name,
-      size: f.size,
-      type: f.type || 'application/octet-stream'
-    }));
-    const totalBytes = meta.reduce((sum, f) => sum + f.size, 0);
-    const initialTransport: ActiveTransport = transportMode === 'relay' ? 'relay' : 'webrtc';
+      const transferId = generateId(12);
+      const meta: FileMeta[] = files.map((f) => ({
+        name: f.name,
+        size: f.size,
+        type: f.type || 'application/octet-stream'
+      }));
+      const totalBytes = meta.reduce((sum, f) => sum + f.size, 0);
+      const initialTransport: ActiveTransport = transportMode === 'relay' ? 'relay' : 'webrtc';
 
-    sessionsRef.current.set(transferId, {
-      mode: initialTransport,
-      files,
-      peerId: peer.id,
-      direction: 'send'
-    });
-
-    setTransfers((prev) => [
-      {
-        id: transferId,
+      sessionsRef.current.set(transferId, {
+        mode: initialTransport,
+        files,
         peerId: peer.id,
-        peerName: peer.displayName,
-        direction: 'send',
-        files: meta,
-        totalBytes,
-        transferredBytes: 0,
-        speedBps: 0,
-        currentFileIndex: 0,
-        status: 'waiting',
-        transport: initialTransport,
-        downloadLinks: [],
-        createdAt: Date.now()
-      },
-      ...prev
-    ]);
+        direction: 'send'
+      });
 
-    signaling.send({
-      type: 'transfer-offer',
-      to: peer.id,
-      transferId,
-      files: meta,
-      preferredTransport: transportMode
-    });
-  };
+      setTransfers((prev) => [
+        {
+          id: transferId,
+          peerId: peer.id,
+          peerName: peer.displayName,
+          direction: 'send',
+          files: meta,
+          totalBytes,
+          transferredBytes: 0,
+          speedBps: 0,
+          currentFileIndex: 0,
+          status: 'waiting',
+          transport: initialTransport,
+          downloadLinks: [],
+          createdAt: Date.now()
+        },
+        ...prev
+      ]);
+
+      signaling.send({
+        type: 'transfer-offer',
+        to: peer.id,
+        transferId,
+        files: meta,
+        preferredTransport: transportMode
+      });
+    },
+    [connected, showToast, transportMode]
+  );
+
+  // Global window drag-and-drop
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) =>
+      Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setGlobalDragActive(true);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) {
+        setGlobalDragActive(false);
+      }
+    };
+
+    const onDrop = (e: DragEvent) => {
+      dragDepthRef.current = 0;
+      setGlobalDragActive(false);
+      const dropped = Array.from(e.dataTransfer?.files ?? []);
+      if (dropped.length === 0) return;
+      e.preventDefault();
+
+      if (peersRef.current.length === 1) {
+        handleSendFilesToPeer(peersRef.current[0], dropped);
+      } else {
+        setStagedFiles(dropped);
+        showToast(
+          peersRef.current.length > 1
+            ? 'Đã chọn tệp — chạm vào thiết bị nhận'
+            : 'Đã giữ tệp — mở thiết bị nhận để gửi'
+        );
+      }
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [handleSendFilesToPeer, showToast]);
+
+  // Global paste (Ctrl+V / Cmd+V for screenshots/files or quick text)
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (
+        activeEl &&
+        (activeEl.tagName === 'INPUT' ||
+          activeEl.tagName === 'TEXTAREA' ||
+          activeEl.isContentEditable)
+      ) {
+        return;
+      }
+
+      const pastedFiles = Array.from(e.clipboardData?.files ?? []);
+      if (pastedFiles.length > 0) {
+        e.preventDefault();
+        if (peersRef.current.length === 1) {
+          handleSendFilesToPeer(peersRef.current[0], pastedFiles);
+        } else {
+          setStagedFiles(pastedFiles);
+          showToast('Đã dán tệp — chạm vào thiết bị để gửi');
+        }
+        return;
+      }
+
+      const pastedText = e.clipboardData?.getData('text/plain')?.trim();
+      if (pastedText && peersRef.current.length === 1) {
+        e.preventDefault();
+        setTextPrefill(pastedText);
+        setTextTargetPeer(peersRef.current[0]);
+      }
+    };
+
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [handleSendFilesToPeer, showToast]);
 
   const handleAcceptOffer = (offer: IncomingOffer) => {
     setIncomingOffers((prev) => prev.filter((o) => o.transferId !== offer.transferId));
@@ -547,7 +674,8 @@ export default function App() {
   const handleClearFinished = () => {
     setTransfers((prev) =>
       prev.filter(
-        (t) => t.status === 'waiting' || t.status === 'connecting' || t.status === 'transferring'
+        (t) =>
+          t.status === 'waiting' || t.status === 'connecting' || t.status === 'transferring'
       )
     );
   };
@@ -561,7 +689,7 @@ export default function App() {
       text
     });
     if (sent) {
-      showToast(`Đã gửi văn bản tới ${peer.displayName}`);
+      showToast(`Đã gửi tới ${peer.displayName}`);
     }
   };
 
@@ -584,83 +712,78 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div className="brand">
-          <div className="brand-logo">
-            <Radio size={20} />
+        <div className="topbar-inner">
+          <div className="brand">
+            <img src="/icon.svg" alt="" className="brand-icon" />
+            <h1 className="brand-title">Files Connect</h1>
           </div>
-          <div>
-            <h1>Files Connect</h1>
-            <span className="brand-tagline">Chia sẻ file & văn bản tức thì</span>
-          </div>
-        </div>
 
-        <div className="topbar-controls">
-          <div className="status-pill" title={connected ? 'Đã kết nối' : 'Mất kết nối'}>
-            <span className={`status-dot ${connected ? 'status-dot--ok' : 'status-dot--off'}`} />
-            {editingName ? (
-              <form
-                className="name-edit-form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleSaveDeviceName();
-                }}
-              >
-                <input
-                  type="text"
-                  className="name-input"
-                  value={nameDraft}
-                  maxLength={40}
-                  onChange={(e) => setNameDraft(e.target.value)}
-                  onBlur={handleSaveDeviceName}
-                  autoFocus
-                />
-                <button type="submit" className="icon-btn icon-btn--xs" aria-label="Lưu tên">
-                  <Check size={13} />
-                </button>
-              </form>
-            ) : (
+          <div className="topbar-center">
+            <div className="segmented-control" role="group" aria-label="Chế độ truyền tải">
               <button
                 type="button"
-                className="name-display-btn"
-                onClick={() => {
-                  setNameDraft(deviceName);
-                  setEditingName(true);
-                }}
-                title="Đổi tên thiết bị"
+                className={`segmented-btn ${transportMode === 'auto' ? 'segmented-btn--active' : ''}`}
+                onClick={() => setTransportMode('auto')}
               >
-                <span>{deviceName}</span>
-                <Pencil size={12} />
+                Tự động
               </button>
-            )}
+              <button
+                type="button"
+                className={`segmented-btn ${transportMode === 'relay' ? 'segmented-btn--active' : ''}`}
+                onClick={() => setTransportMode('relay')}
+              >
+                LAN Direct
+              </button>
+            </div>
           </div>
 
-          <div className="mode-toggle" title="Chế độ truyền tải">
-            <Zap size={14} />
-            <select
-              value={transportMode}
-              onChange={(e) => setTransportMode(e.target.value as TransportMode)}
-              aria-label="Chế độ truyền tải"
+          <div className="topbar-actions">
+            <button
+              type="button"
+              className="icon-pill-btn"
+              onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+              aria-label={theme === 'light' ? 'Chuyển sang giao diện tối' : 'Chuyển sang giao diện sáng'}
+              title={theme === 'light' ? 'Giao diện tối' : 'Giao diện sáng'}
             >
-              <option value="auto">Tự động (WebRTC → LAN)</option>
-              <option value="relay">LAN Direct (Tối đa Wi-Fi)</option>
-            </select>
-          </div>
+              {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
+            </button>
 
-          <button type="button" className="btn btn-primary" onClick={() => setQrOpen(true)}>
-            <QrCode size={17} />
-            <span>QR / Kết nối</span>
-          </button>
+            <button
+              type="button"
+              className="btn btn-primary qr-cta-btn"
+              onClick={() => setQrOpen(true)}
+            >
+              <QrCode size={16} />
+              <span>QR</span>
+              {customRoom && <span className="room-dot-badge">{customRoom}</span>}
+            </button>
+          </div>
         </div>
       </header>
 
       <main className="main-content">
         <RadarStage
           peers={peers}
+          transfers={transfers}
+          stagedFiles={stagedFiles}
           connected={connected}
           activeRoomLabel={customRoom ?? 'LAN'}
           isCustomRoom={Boolean(customRoom)}
+          deviceName={deviceName}
+          deviceOs={`${profile.os} • ${profile.browser}`}
+          transportMode={transportMode}
+          onChangeTransportMode={setTransportMode}
+          onRenameDevice={handleRenameDevice}
           onSendFilesToPeer={handleSendFilesToPeer}
-          onOpenTextModal={(peer) => setTextTargetPeer(peer)}
+          onStageFiles={(files) => {
+            setStagedFiles(files);
+            showToast(`Đã chọn ${files.length} tệp — chạm vào thiết bị để gửi`);
+          }}
+          onClearStagedFiles={() => setStagedFiles([])}
+          onOpenTextModal={(peer) => {
+            setTextPrefill('');
+            setTextTargetPeer(peer);
+          }}
           onOpenQrModal={() => setQrOpen(true)}
         />
       </main>
@@ -681,6 +804,7 @@ export default function App() {
 
       <IncomingFileModal
         offer={incomingOffers[0] ?? null}
+        queueCount={incomingOffers.length}
         onAccept={handleAcceptOffer}
         onReject={handleRejectOffer}
       />
@@ -692,9 +816,29 @@ export default function App() {
 
       <SendTextModal
         peer={textTargetPeer}
-        onClose={() => setTextTargetPeer(null)}
+        initialText={textPrefill}
+        onClose={() => {
+          setTextTargetPeer(null);
+          setTextPrefill('');
+        }}
         onSend={handleSendText}
       />
+
+      {globalDragActive && (
+        <div className="global-drop-overlay" aria-hidden="true">
+          <div className="global-drop-card">
+            <UploadCloud size={44} strokeWidth={1.6} />
+            <h3>
+              {peers.length === 1
+                ? `Thả để gửi ngay tới ${peers[0].displayName}`
+                : peers.length > 1
+                  ? 'Thả tệp để chọn thiết bị nhận'
+                  : 'Thả tệp để chuẩn bị gửi'}
+            </h3>
+            <p>Hỗ trợ gửi nhiều tệp cùng lúc qua Wi-Fi hoặc WebRTC</p>
+          </div>
+        </div>
+      )}
 
       {toast && <div className="toast-banner">{toast}</div>}
     </div>
