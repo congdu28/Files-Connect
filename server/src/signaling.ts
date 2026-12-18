@@ -4,6 +4,7 @@ import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { getNetworkGroupKey, normalizeIp } from './network.js';
 
 export type DeviceType = 'mobile' | 'tablet' | 'desktop';
+export type PeerConnectionStatus = 'online' | 'away';
 
 export interface PublicPeerInfo {
   id: string;
@@ -11,17 +12,29 @@ export interface PublicPeerInfo {
   deviceType: DeviceType;
   os: string;
   browser: string;
+  status: PeerConnectionStatus;
+}
+
+export interface SignalingOptions {
+  graceHoldMs?: number;
 }
 
 interface ConnectedPeer extends PublicPeerInfo {
-  ws: WebSocket;
+  ws: WebSocket | null;
   ip: string;
   clientId: string | null;
   defaultGroup: string;
   customRoom: string | null;
   alive: boolean;
+  missedPongs: number;
   introduced: boolean;
+  disconnectTimer: NodeJS.Timeout | null;
+  queuedSignals: Array<Record<string, unknown>>;
 }
+
+const DEFAULT_GRACE_HOLD_MS = 180_000;
+const HEARTBEAT_INTERVAL_MS = 45_000;
+const MAX_QUEUED_SIGNALS = 20;
 
 const RELAYED_SIGNAL_TYPES = new Set([
   'transfer-offer',
@@ -36,6 +49,8 @@ const RELAYED_SIGNAL_TYPES = new Set([
   'text-ack'
 ]);
 
+const QUEUEABLE_AWAY_SIGNAL_TYPES = new Set(['text-offer', 'transfer-offer']);
+
 const ROOM_CODE_RE = /^[A-Z0-9]{4,12}$/;
 
 function getActiveRoom(peer: ConnectedPeer): string {
@@ -48,14 +63,17 @@ function toPublicPeer(peer: ConnectedPeer): PublicPeerInfo {
     displayName: peer.displayName,
     deviceType: peer.deviceType,
     os: peer.os,
-    browser: peer.browser
+    browser: peer.browser,
+    status: peer.status
   };
 }
 
-function safeSend(ws: WebSocket, payload: unknown): void {
-  if (ws.readyState === WebSocket.OPEN) {
+function safeSend(ws: WebSocket | null, payload: unknown): boolean {
+  if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(payload));
+    return true;
   }
+  return false;
 }
 
 function sanitizeRoomCode(raw: unknown): string | null {
@@ -87,7 +105,11 @@ function pickHeaderIp(header: string | string[] | undefined): string | undefined
   return undefined;
 }
 
-export function attachSignaling(server: http.Server): WebSocketServer {
+export function attachSignaling(
+  server: http.Server,
+  options: SignalingOptions = {}
+): WebSocketServer {
+  const graceHoldMs = options.graceHoldMs ?? DEFAULT_GRACE_HOLD_MS;
   const wss = new WebSocketServer({ noServer: true });
   const peers = new Map<string, ConnectedPeer>();
 
@@ -138,20 +160,54 @@ export function attachSignaling(server: http.Server): WebSocketServer {
     broadcastToRoom(oldRoom, { type: 'peer-left', peerId: peer.id }, peer.id);
   }
 
+  function expirePeer(peer: ConnectedPeer): void {
+    if (peer.disconnectTimer) {
+      clearTimeout(peer.disconnectTimer);
+      peer.disconnectTimer = null;
+    }
+    peer.queuedSignals = [];
+    if (peers.get(peer.id) === peer) {
+      leaveCurrentRoom(peer);
+      peers.delete(peer.id);
+    }
+  }
+
   const heartbeat = setInterval(() => {
     for (const peer of peers.values()) {
-      if (!peer.alive) {
-        peer.ws.terminate();
+      if (!peer.ws || peer.status === 'away') {
         continue;
       }
+      if (!peer.alive) {
+        peer.missedPongs += 1;
+        if (peer.missedPongs >= 2) {
+          try {
+            peer.ws.terminate();
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+      } else {
+        peer.missedPongs = 0;
+      }
       peer.alive = false;
-      peer.ws.ping();
+      try {
+        peer.ws.ping();
+      } catch {
+        // ignore
+      }
     }
-  }, 30_000);
+  }, HEARTBEAT_INTERVAL_MS);
   heartbeat.unref();
 
   server.on('close', () => {
     clearInterval(heartbeat);
+    for (const peer of peers.values()) {
+      if (peer.disconnectTimer) {
+        clearTimeout(peer.disconnectTimer);
+        peer.disconnectTimer = null;
+      }
+    }
     wss.close();
   });
 
@@ -167,7 +223,7 @@ export function attachSignaling(server: http.Server): WebSocketServer {
     const ip = normalizeIp(rawIp);
     const defaultGroup = getNetworkGroupKey(ip);
 
-    const peer: ConnectedPeer = {
+    let activePeer: ConnectedPeer = {
       id: crypto.randomUUID(),
       ws,
       ip,
@@ -178,17 +234,25 @@ export function attachSignaling(server: http.Server): WebSocketServer {
       deviceType: 'desktop',
       os: 'Unknown',
       browser: 'Browser',
+      status: 'online',
       alive: true,
-      introduced: false
+      missedPongs: 0,
+      introduced: false,
+      disconnectTimer: null,
+      queuedSignals: []
     };
 
-    peers.set(peer.id, peer);
+    peers.set(activePeer.id, activePeer);
 
     ws.on('pong', () => {
-      peer.alive = true;
+      if (activePeer.ws !== ws) return;
+      activePeer.alive = true;
+      activePeer.missedPongs = 0;
     });
 
     ws.on('message', (data: RawData) => {
+      if (activePeer.ws !== ws) return;
+
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(data.toString()) as Record<string, unknown>;
@@ -200,98 +264,134 @@ export function attachSignaling(server: http.Server): WebSocketServer {
       if (typeof type !== 'string') return;
 
       if (type === 'ping') {
-        peer.alive = true;
+        activePeer.alive = true;
+        activePeer.missedPongs = 0;
         safeSend(ws, { type: 'pong', ts: Date.now() });
         return;
       }
 
       if (type === 'hello') {
-        const wasIntroduced = peer.introduced;
-        const previousRoom = getActiveRoom(peer);
         const incomingClientId =
           typeof msg.clientId === 'string' && msg.clientId.trim()
             ? msg.clientId.trim().slice(0, 64)
             : null;
 
+        let reattached = false;
+        let previousRoom = getActiveRoom(activePeer);
+        let wasIntroduced = activePeer.introduced;
+
         if (incomingClientId) {
           for (const existing of Array.from(peers.values())) {
-            if (existing.id !== peer.id && existing.clientId === incomingClientId) {
-              leaveCurrentRoom(existing);
-              peers.delete(existing.id);
-              try {
-                existing.ws.terminate();
-              } catch {
-                // ignore
+            if (
+              existing.introduced &&
+              existing.id !== activePeer.id &&
+              existing.clientId === incomingClientId
+            ) {
+              if (existing.disconnectTimer) {
+                clearTimeout(existing.disconnectTimer);
+                existing.disconnectTimer = null;
               }
+              const oldWs = existing.ws;
+              existing.ws = null;
+              if (oldWs) {
+                try {
+                  oldWs.terminate();
+                } catch {
+                  // ignore
+                }
+              }
+
+              peers.delete(activePeer.id);
+              activePeer = existing;
+              activePeer.ws = ws;
+              activePeer.alive = true;
+              activePeer.missedPongs = 0;
+              activePeer.status = 'online';
+              reattached = true;
+              wasIntroduced = true;
+              previousRoom = getActiveRoom(activePeer);
+              break;
             }
           }
         }
 
-        peer.clientId = incomingClientId;
-        peer.displayName = sanitizeString(msg.displayName, 'Thiết bị mới', 40);
-        peer.deviceType = sanitizeDeviceType(msg.deviceType);
-        peer.os = sanitizeString(msg.os, 'Unknown', 32);
-        peer.browser = sanitizeString(msg.browser, 'Browser', 32);
-        peer.customRoom = sanitizeRoomCode(msg.room);
-        peer.introduced = true;
+        activePeer.clientId = incomingClientId;
+        activePeer.displayName = sanitizeString(msg.displayName, 'Thiết bị mới', 40);
+        activePeer.deviceType = sanitizeDeviceType(msg.deviceType);
+        activePeer.os = sanitizeString(msg.os, 'Unknown', 32);
+        activePeer.browser = sanitizeString(msg.browser, 'Browser', 32);
+        activePeer.customRoom = sanitizeRoomCode(msg.room);
+        activePeer.introduced = true;
+        activePeer.status = 'online';
 
-        const currentRoom = getActiveRoom(peer);
+        const currentRoom = getActiveRoom(activePeer);
 
         if (wasIntroduced && previousRoom !== currentRoom) {
-          broadcastToRoom(previousRoom, { type: 'peer-left', peerId: peer.id }, peer.id);
+          broadcastToRoom(previousRoom, { type: 'peer-left', peerId: activePeer.id }, activePeer.id);
         }
 
         safeSend(ws, {
           type: 'welcome',
-          selfId: peer.id,
+          selfId: activePeer.id,
           room: currentRoom,
-          customRoom: peer.customRoom,
-          peers: getRoomPeers(currentRoom, peer.id)
+          customRoom: activePeer.customRoom,
+          peers: getRoomPeers(currentRoom, activePeer.id)
         });
 
         broadcastToRoom(
           currentRoom,
           {
-            type: wasIntroduced && previousRoom === currentRoom ? 'peer-updated' : 'peer-joined',
-            peer: toPublicPeer(peer)
+            type:
+              (wasIntroduced || reattached) && previousRoom === currentRoom
+                ? 'peer-updated'
+                : 'peer-joined',
+            peer: toPublicPeer(activePeer)
           },
-          peer.id
+          activePeer.id
         );
+
+        if (activePeer.queuedSignals.length > 0) {
+          const queued = activePeer.queuedSignals.splice(0, activePeer.queuedSignals.length);
+          for (const sig of queued) {
+            safeSend(ws, sig);
+          }
+        }
         return;
       }
 
-      if (!peer.introduced) return;
+      if (!activePeer.introduced) return;
 
       if (type === 'refresh-peers') {
-        peer.alive = true;
-        const currentRoom = getActiveRoom(peer);
+        activePeer.alive = true;
+        activePeer.missedPongs = 0;
+        const currentRoom = getActiveRoom(activePeer);
         safeSend(ws, {
           type: 'peers-sync',
           room: currentRoom,
-          customRoom: peer.customRoom,
-          peers: getRoomPeers(currentRoom, peer.id)
+          customRoom: activePeer.customRoom,
+          peers: getRoomPeers(currentRoom, activePeer.id)
         });
         broadcastToRoom(
           currentRoom,
           {
-            type: 'peer-joined',
-            peer: toPublicPeer(peer)
+            type: 'peer-updated',
+            peer: toPublicPeer(activePeer)
           },
-          peer.id
+          activePeer.id
         );
         return;
       }
 
       if (type === 'update-profile') {
-        peer.displayName = sanitizeString(msg.displayName, peer.displayName, 40);
-        const room = getActiveRoom(peer);
+        activePeer.displayName = sanitizeString(msg.displayName, activePeer.displayName, 40);
+        const room = getActiveRoom(activePeer);
         broadcastToRoom(
           room,
           {
             type: 'peer-updated',
-            peer: toPublicPeer(peer)
+            peer: toPublicPeer(activePeer)
           },
-          peer.id
+          activePeer.id
         );
         return;
       }
@@ -302,43 +402,51 @@ export function attachSignaling(server: http.Server): WebSocketServer {
           safeSend(ws, { type: 'error', message: 'Invalid room code' });
           return;
         }
-        if (peer.customRoom === nextRoomCode) {
+        if (activePeer.customRoom === nextRoomCode) {
           safeSend(ws, {
             type: 'room-changed',
-            room: getActiveRoom(peer),
-            customRoom: peer.customRoom,
-            peers: getRoomPeers(getActiveRoom(peer), peer.id)
+            room: getActiveRoom(activePeer),
+            customRoom: activePeer.customRoom,
+            peers: getRoomPeers(getActiveRoom(activePeer), activePeer.id)
           });
           return;
         }
 
-        leaveCurrentRoom(peer);
-        peer.customRoom = nextRoomCode;
-        const newRoom = getActiveRoom(peer);
+        leaveCurrentRoom(activePeer);
+        activePeer.customRoom = nextRoomCode;
+        const newRoom = getActiveRoom(activePeer);
 
         safeSend(ws, {
           type: 'room-changed',
           room: newRoom,
-          customRoom: peer.customRoom,
-          peers: getRoomPeers(newRoom, peer.id)
+          customRoom: activePeer.customRoom,
+          peers: getRoomPeers(newRoom, activePeer.id)
         });
-        broadcastToRoom(newRoom, { type: 'peer-joined', peer: toPublicPeer(peer) }, peer.id);
+        broadcastToRoom(
+          newRoom,
+          { type: 'peer-joined', peer: toPublicPeer(activePeer) },
+          activePeer.id
+        );
         return;
       }
 
       if (type === 'leave-room') {
-        if (!peer.customRoom) return;
-        leaveCurrentRoom(peer);
-        peer.customRoom = null;
-        const newRoom = getActiveRoom(peer);
+        if (!activePeer.customRoom) return;
+        leaveCurrentRoom(activePeer);
+        activePeer.customRoom = null;
+        const newRoom = getActiveRoom(activePeer);
 
         safeSend(ws, {
           type: 'room-changed',
           room: newRoom,
           customRoom: null,
-          peers: getRoomPeers(newRoom, peer.id)
+          peers: getRoomPeers(newRoom, activePeer.id)
         });
-        broadcastToRoom(newRoom, { type: 'peer-joined', peer: toPublicPeer(peer) }, peer.id);
+        broadcastToRoom(
+          newRoom,
+          { type: 'peer-joined', peer: toPublicPeer(activePeer) },
+          activePeer.id
+        );
         return;
       }
 
@@ -348,22 +456,69 @@ export function attachSignaling(server: http.Server): WebSocketServer {
 
         const target = peers.get(targetId);
         if (!target || !target.introduced) return;
-        if (getActiveRoom(target) !== getActiveRoom(peer)) return;
+        if (getActiveRoom(target) !== getActiveRoom(activePeer)) return;
 
-        const forwarded: Record<string, unknown> = { ...msg, from: peer.id };
-        safeSend(target.ws, forwarded);
+        const forwarded: Record<string, unknown> = { ...msg, from: activePeer.id };
+        if (safeSend(target.ws, forwarded)) {
+          return;
+        }
+
+        if (target.status === 'away') {
+          if (type === 'transfer-cancel' && typeof msg.transferId === 'string') {
+            target.queuedSignals = target.queuedSignals.filter(
+              (q) => !(q.type === 'transfer-offer' && q.transferId === msg.transferId)
+            );
+            return;
+          }
+
+          if (QUEUEABLE_AWAY_SIGNAL_TYPES.has(type)) {
+            if (target.queuedSignals.length >= MAX_QUEUED_SIGNALS) {
+              target.queuedSignals.shift();
+            }
+            target.queuedSignals.push(forwarded);
+            safeSend(ws, {
+              type: 'signal-queued',
+              to: target.id,
+              transferId: msg.transferId,
+              id: msg.id
+            });
+          }
+        }
       }
     });
 
-    ws.on('close', () => {
-      leaveCurrentRoom(peer);
-      peers.delete(peer.id);
-    });
+    const handleDisconnect = () => {
+      if (activePeer.ws !== ws) return;
 
-    ws.on('error', () => {
-      leaveCurrentRoom(peer);
-      peers.delete(peer.id);
-    });
+      if (!activePeer.introduced || !activePeer.clientId || graceHoldMs <= 0) {
+        expirePeer(activePeer);
+        return;
+      }
+
+      activePeer.ws = null;
+      activePeer.status = 'away';
+      const currentRoom = getActiveRoom(activePeer);
+      broadcastToRoom(
+        currentRoom,
+        {
+          type: 'peer-updated',
+          peer: toPublicPeer(activePeer)
+        },
+        activePeer.id
+      );
+
+      if (activePeer.disconnectTimer) {
+        clearTimeout(activePeer.disconnectTimer);
+      }
+      const peerToExpire = activePeer;
+      activePeer.disconnectTimer = setTimeout(() => {
+        expirePeer(peerToExpire);
+      }, graceHoldMs);
+      activePeer.disconnectTimer.unref();
+    };
+
+    ws.on('close', handleDisconnect);
+    ws.on('error', handleDisconnect);
   });
 
   return wss;

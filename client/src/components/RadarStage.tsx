@@ -435,6 +435,7 @@ export function RadarStage({
               {peers.map((peer) => {
                 const isDragOver = dragOverPeerId === peer.id;
                 const isSelected = multiSelectMode && selectedPeerIds.includes(peer.id);
+                const isAway = peer.status === 'away';
                 const latestTransfer = transfers.find((t) => t.peerId === peer.id);
 
                 let ringProgress = 0;
@@ -505,7 +506,7 @@ export function RadarStage({
                     key={peer.id}
                     className={`peer-node ${isDragOver ? 'peer-node--drag' : ''} ${
                       isSelected ? 'peer-node--selected' : ''
-                    } ${isPulsing ? 'peer-node--active' : ''} ${directionClass} ${nodeStateClass}`}
+                    } ${isAway ? 'peer-node--away' : ''} ${isPulsing ? 'peer-node--active' : ''} ${directionClass} ${nodeStateClass}`}
                     onDragOver={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -589,6 +590,14 @@ export function RadarStage({
                             <Check size={12} strokeWidth={3} />
                           </span>
                         )}
+
+                        {!isSelected && !isCompleted && isAway && (
+                          <span
+                            className="peer-away-dot"
+                            title="Thiết bị đang tạm ẩn tab — vẫn giữ kết nối 3 phút"
+                            aria-label="Tạm ẩn"
+                          />
+                        )}
                       </div>
 
                       <div className="peer-meta">
@@ -597,6 +606,8 @@ export function RadarStage({
                           <span className={`peer-live-status tabular-nums ${liveToneClass}`}>
                             {liveLabel}
                           </span>
+                        ) : isAway ? (
+                          <span className="peer-away-label">Tạm ẩn • Giữ kết nối 3 phút</span>
                         ) : (
                           <span className="peer-sub">
                             {peer.os} • {peer.browser}

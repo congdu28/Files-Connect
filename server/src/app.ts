@@ -16,6 +16,7 @@ const clientDistDir = path.resolve(__dirname, '../../client/dist');
 export interface CreateAppServerOptions {
   serveStatic?: boolean;
   port?: number;
+  graceHoldMs?: number;
 }
 
 export interface AppServerBundle {
@@ -79,7 +80,7 @@ export function createAppServer(options: CreateAppServerOptions = {}): AppServer
   server.requestTimeout = 0;
   server.headersTimeout = 60_000;
 
-  const wss = attachSignaling(server);
+  const wss = attachSignaling(server, { graceHoldMs: options.graceHoldMs });
 
   return { app, server, wss, hasClientDist };
 }

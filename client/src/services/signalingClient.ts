@@ -13,7 +13,9 @@ type SignalListener = (msg: ServerSignalMessage) => void;
 type StatusListener = (connected: boolean) => void;
 
 const CLIENT_ID_SESSION_KEY = 'files_connect_client_id';
-const HEARTBEAT_INTERVAL_MS = 15_000;
+const HEARTBEAT_INTERVAL_MS = 25_000;
+const HEARTBEAT_PONG_TIMEOUT_MS = 5_000;
+const DISCONNECT_GRACE_MS = 3_000;
 
 function getOrCreateClientId(): string {
   try {
@@ -47,7 +49,11 @@ export class SignalingClient {
 
     this.handleVisibilityOrOnline = () => {
       if (this.disposed) return;
-      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (document.visibilityState === 'hidden') {
+        // Avoid false pong timeouts when mobile OS throttles background timers
+        this.stopHeartbeat();
+        return;
+      }
 
       if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
         if (this.reconnectTimer !== null) {
@@ -57,11 +63,13 @@ export class SignalingClient {
         this.backoffMs = 400;
         this.connect();
       } else if (this.ws.readyState === WebSocket.OPEN) {
-        this.sendPing(3000);
+        this.startHeartbeat();
+        this.sendPing(3500);
       }
     };
 
     document.addEventListener('visibilitychange', this.handleVisibilityOrOnline);
+    window.addEventListener('focus', this.handleVisibilityOrOnline);
     window.addEventListener('online', this.handleVisibilityOrOnline);
   }
 
@@ -85,7 +93,9 @@ export class SignalingClient {
         clientId: this.clientId,
         ...this.profile
       });
-      this.startHeartbeat();
+      if (document.visibilityState !== 'hidden') {
+        this.startHeartbeat();
+      }
     });
 
     ws.addEventListener('message', (event) => {
@@ -110,7 +120,7 @@ export class SignalingClient {
         this.disconnectGraceTimer = window.setTimeout(() => {
           this.disconnectGraceTimer = null;
           this.emitStatus(false);
-        }, 1500);
+        }, DISCONNECT_GRACE_MS);
       }
       this.scheduleReconnect();
     });
@@ -123,7 +133,8 @@ export class SignalingClient {
   private startHeartbeat(): void {
     this.stopHeartbeat();
     this.heartbeatTimer = window.setInterval(() => {
-      this.sendPing(3500);
+      if (document.visibilityState === 'hidden') return;
+      this.sendPing(HEARTBEAT_PONG_TIMEOUT_MS);
     }, HEARTBEAT_INTERVAL_MS);
   }
 
@@ -242,6 +253,7 @@ export class SignalingClient {
     this.stopHeartbeat();
     this.clearDisconnectGrace();
     document.removeEventListener('visibilitychange', this.handleVisibilityOrOnline);
+    window.removeEventListener('focus', this.handleVisibilityOrOnline);
     window.removeEventListener('online', this.handleVisibilityOrOnline);
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);

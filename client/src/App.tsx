@@ -37,6 +37,7 @@ type ThemeMode = 'light' | 'dark';
 
 const THEME_STORAGE_KEY = 'files_connect_theme';
 const AUTO_ACCEPT_STORAGE_KEY = 'files_connect_auto_accept';
+const ROOM_SESSION_KEY = 'files_connect_room';
 
 interface ActiveSessionHandle {
   mode: ActiveTransport;
@@ -74,8 +75,25 @@ export default function App() {
   const profile = useMemo(() => detectDeviceProfile(), []);
   const initialRoom = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
-    const r = params.get('room');
-    return r ? r.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') : null;
+    const fromUrl = params.get('room');
+    const cleanedUrl = fromUrl ? fromUrl.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+    if (cleanedUrl.length >= 4) {
+      try {
+        sessionStorage.setItem(ROOM_SESSION_KEY, cleanedUrl);
+      } catch {
+        // ignore
+      }
+      return cleanedUrl;
+    }
+    try {
+      const saved = sessionStorage.getItem(ROOM_SESSION_KEY);
+      if (saved && saved.trim().length >= 4) {
+        return saved.trim().toUpperCase();
+      }
+    } catch {
+      // ignore
+    }
+    return null;
   }, []);
 
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
@@ -652,6 +670,10 @@ export default function App() {
           showToast('Đối phương đã nhận văn bản');
           break;
         }
+        case 'signal-queued': {
+          showToast('Thiết bị đang tạm ẩn — sẽ nhận ngay khi quay lại tab');
+          break;
+        }
         case 'error': {
           showToast(msg.message);
           break;
@@ -945,6 +967,11 @@ export default function App() {
   const handleJoinRoom = (roomCode: string) => {
     signalingRef.current?.joinRoom(roomCode);
     setCustomRoom(roomCode);
+    try {
+      sessionStorage.setItem(ROOM_SESSION_KEY, roomCode);
+    } catch {
+      // ignore
+    }
     const url = new URL(window.location.href);
     url.searchParams.set('room', roomCode);
     window.history.replaceState({}, '', url.toString());
@@ -954,6 +981,11 @@ export default function App() {
   const handleLeaveRoom = () => {
     signalingRef.current?.leaveRoom();
     setCustomRoom(null);
+    try {
+      sessionStorage.removeItem(ROOM_SESSION_KEY);
+    } catch {
+      // ignore
+    }
     const url = new URL(window.location.href);
     url.searchParams.delete('room');
     window.history.replaceState({}, '', url.toString());
