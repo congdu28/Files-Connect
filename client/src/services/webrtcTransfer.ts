@@ -2,15 +2,19 @@ import type { DownloadedFileLink, FileMeta } from '../types';
 import { SpeedTracker } from '../utils/format';
 import type { SignalingClient } from './signalingClient';
 
-const MAX_CHUNK_SIZE = 64 * 1024;
+const MAX_CHUNK_SIZE = 240 * 1024;
+const DEFAULT_CHUNK_SIZE = 64 * 1024;
 const MIN_CHUNK_SIZE = 16 * 1024;
-const HIGH_WATER_MARK = 1024 * 1024;
-const LOW_WATER_MARK = 256 * 1024;
+const TOTAL_HIGH_WATER_MARK = 6 * 1024 * 1024;
+const MAX_PARALLEL_CHANNELS = 4;
+const LARGE_FILE_PARALLEL_LIMIT_BYTES = 100 * 1024 * 1024;
+const DRAIN_POLL_INTERVAL_MS = 40;
+const DOWNLOAD_STAGGER_MS = 120;
 const COMPACT_THRESHOLD_BYTES = 16 * 1024 * 1024;
-const DEFAULT_ICE_CONNECT_TIMEOUT_MS = 3200;
+const DEFAULT_ICE_CONNECT_TIMEOUT_MS = 3500;
 const BATCH_ACK_TIMEOUT_MS = 15_000;
 
-function buildIceServers(): RTCIceServer[] {
+function getDefaultIceServers(): RTCIceServer[] {
   const servers: RTCIceServer[] = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
@@ -28,6 +32,66 @@ function buildIceServers(): RTCIceServer[] {
   }
 
   return servers;
+}
+
+let cachedIceServers: RTCIceServer[] = getDefaultIceServers();
+let cachedHasTurn = Boolean(import.meta.env.VITE_TURN_URL);
+let cacheExpiresAt = 0;
+let inFlightIceFetch: Promise<RTCIceServer[]> | null = null;
+
+export function getCachedIceServers(): RTCIceServer[] {
+  return cachedIceServers;
+}
+
+export function hasTurnConfigured(): boolean {
+  return cachedHasTurn;
+}
+
+export async function prefetchIceServers(force = false): Promise<RTCIceServer[]> {
+  if (!force && Date.now() < cacheExpiresAt) {
+    return cachedIceServers;
+  }
+  if (inFlightIceFetch) {
+    return inFlightIceFetch;
+  }
+
+  inFlightIceFetch = fetch('/api/ice-servers')
+    .then(async (res) => {
+      if (!res.ok) return cachedIceServers;
+      const data = (await res.json()) as {
+        iceServers?: RTCIceServer[];
+        hasTurn?: boolean;
+        ttlSeconds?: number;
+      };
+      if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+        cachedIceServers = data.iceServers;
+        cachedHasTurn = Boolean(data.hasTurn) || Boolean(import.meta.env.VITE_TURN_URL);
+        const ttlSec = typeof data.ttlSeconds === 'number' && data.ttlSeconds > 0 ? data.ttlSeconds : 3600;
+        cacheExpiresAt = Date.now() + ttlSec * 700;
+      }
+      return cachedIceServers;
+    })
+    .catch(() => cachedIceServers)
+    .finally(() => {
+      inFlightIceFetch = null;
+    });
+
+  return inFlightIceFetch;
+}
+
+function negotiateChunkSize(sctpMax: number | undefined): number {
+  if (typeof sctpMax === 'number' && Number.isFinite(sctpMax) && sctpMax > 0) {
+    return Math.max(MIN_CHUNK_SIZE, Math.min(MAX_CHUNK_SIZE, Math.floor(sctpMax)));
+  }
+  return DEFAULT_CHUNK_SIZE;
+}
+
+function getChannelCount(files: File[]): number {
+  if (files.length <= 1) return 1;
+  const hasHugeFile = files.some((f) => f.size > LARGE_FILE_PARALLEL_LIMIT_BYTES);
+  return hasHugeFile
+    ? Math.min(2, files.length)
+    : Math.min(MAX_PARALLEL_CHANNELS, files.length);
 }
 
 export interface TransferProgress {
@@ -62,7 +126,7 @@ export function triggerBrowserDownload(url: string, fileName: string): void {
 
 export class WebRtcTransferSession {
   private pc: RTCPeerConnection;
-  private dc: RTCDataChannel | null = null;
+  private dcs: RTCDataChannel[] = [];
   private pendingCandidates: RTCIceCandidateInit[] = [];
   private remoteDescriptionSet = false;
   private cancelled = false;
@@ -77,16 +141,15 @@ export class WebRtcTransferSession {
     transferId: string,
     peerId: string,
     signaling: SignalingClient,
-    connectTimeoutMs = DEFAULT_ICE_CONNECT_TIMEOUT_MS
+    connectTimeoutMs = DEFAULT_ICE_CONNECT_TIMEOUT_MS,
+    iceServers = getCachedIceServers()
   ) {
     this.transferId = transferId;
     this.peerId = peerId;
     this.signaling = signaling;
     this.connectTimeoutMs = connectTimeoutMs;
 
-    this.pc = new RTCPeerConnection({
-      iceServers: buildIceServers()
-    });
+    this.pc = new RTCPeerConnection({ iceServers });
 
     this.pc.onicecandidate = (event) => {
       if (event.candidate && !this.closed) {
@@ -135,53 +198,64 @@ export class WebRtcTransferSession {
     files: File[],
     onProgress: (progress: TransferProgress) => void
   ): Promise<void> {
-    const dc = this.pc.createDataChannel('files', { ordered: true });
-    dc.binaryType = 'arraybuffer';
-    dc.bufferedAmountLowThreshold = LOW_WATER_MARK;
-    this.dc = dc;
+    const channelCount = getChannelCount(files);
+    const highWaterMark = Math.max(1024 * 1024, Math.floor(TOTAL_HIGH_WATER_MARK / channelCount));
+    const lowWaterMark = Math.floor(highWaterMark / 3);
+
+    const channels: RTCDataChannel[] = [];
+    for (let c = 0; c < channelCount; c += 1) {
+      const dc = this.pc.createDataChannel(`files-${c}`, { ordered: true });
+      dc.binaryType = 'arraybuffer';
+      dc.bufferedAmountLowThreshold = lowWaterMark;
+      channels.push(dc);
+    }
+    this.dcs = channels;
 
     const openPromise = new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const opened = new Set<RTCDataChannel>();
       const timer = window.setTimeout(() => {
-        this.cancelActiveWait = null;
-        reject(new WebRtcFallbackError('WebRTC connection timed out'));
+        finish(new WebRtcFallbackError('WebRTC connection timed out'));
       }, this.connectTimeoutMs);
 
-      const cleanup = () => {
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
         window.clearTimeout(timer);
         if (this.cancelActiveWait === onCancelWait) {
           this.cancelActiveWait = null;
         }
+        if (err) reject(err);
+        else resolve();
       };
 
-      const onCancelWait = (err: Error) => {
-        cleanup();
-        reject(err);
-      };
+      const onCancelWait = (err: Error) => finish(err);
       this.cancelActiveWait = onCancelWait;
 
-      dc.onopen = () => {
-        cleanup();
-        resolve();
-      };
+      for (const dc of channels) {
+        dc.onopen = () => {
+          opened.add(dc);
+          if (opened.size === channels.length) {
+            finish();
+          }
+        };
 
-      dc.onerror = () => {
-        cleanup();
-        reject(new WebRtcFallbackError('WebRTC data channel error'));
-      };
+        dc.onerror = () => {
+          finish(new WebRtcFallbackError('WebRTC data channel error'));
+        };
 
-      dc.onclose = () => {
-        cleanup();
-        if (this.cancelled) {
-          reject(new Error('Transfer cancelled'));
-        } else {
-          reject(new WebRtcFallbackError('WebRTC data channel closed early'));
-        }
-      };
+        dc.onclose = () => {
+          finish(
+            this.cancelled
+              ? new Error('Transfer cancelled')
+              : new WebRtcFallbackError('WebRTC data channel closed early')
+          );
+        };
+      }
 
       this.pc.onconnectionstatechange = () => {
         if (this.pc.connectionState === 'failed') {
-          cleanup();
-          reject(new WebRtcFallbackError('WebRTC ICE connection failed'));
+          finish(new WebRtcFallbackError('WebRTC ICE connection failed'));
         }
       };
     });
@@ -200,18 +274,14 @@ export class WebRtcTransferSession {
       throw new Error('Transfer cancelled');
     }
 
-    const sctpMax = this.pc.sctp?.maxMessageSize;
-    const chunkSize =
-      typeof sctpMax === 'number' && sctpMax > 0
-        ? Math.max(MIN_CHUNK_SIZE, Math.min(MAX_CHUNK_SIZE, Math.floor(sctpMax)))
-        : MAX_CHUNK_SIZE;
-
+    let chunkSize = negotiateChunkSize(this.pc.sctp?.maxMessageSize);
     const speedTracker = new SpeedTracker();
-    let totalSent = 0;
+    const sentPerFile = new Array<number>(files.length).fill(0);
     let lastEmit = 0;
 
     const emitProgress = (fileIndex: number, force = false) => {
       const now = performance.now();
+      const totalSent = sentPerFile.reduce((sum, v) => sum + v, 0);
       const speedBps = speedTracker.push(totalSent, now);
       if (!force && now - lastEmit < 90) return;
       lastEmit = now;
@@ -222,7 +292,7 @@ export class WebRtcTransferSession {
       });
     };
 
-    const waitForBufferDrain = (targetAmount = LOW_WATER_MARK): Promise<void> => {
+    const waitForBufferDrain = (dc: RTCDataChannel, targetAmount = lowWaterMark): Promise<void> => {
       if (dc.bufferedAmount <= targetAmount) return Promise.resolve();
       return new Promise((resolve, reject) => {
         let settled = false;
@@ -244,7 +314,9 @@ export class WebRtcTransferSession {
 
         const check = () => {
           if (this.cancelled || dc.readyState !== 'open') {
-            finish(new Error('Data channel closed while sending'));
+            finish(
+              new Error(this.cancelled ? 'Transfer cancelled' : 'Data channel closed while sending')
+            );
             return;
           }
           if (dc.bufferedAmount <= targetAmount) {
@@ -252,109 +324,144 @@ export class WebRtcTransferSession {
           }
         };
 
-        const onClose = () => finish(new Error('Data channel closed while sending'));
+        const onClose = () =>
+          finish(new Error(this.cancelled ? 'Transfer cancelled' : 'Data channel closed while sending'));
         const onError = () => finish(new Error('Data channel error while sending'));
 
         dc.addEventListener('bufferedamountlow', check);
         dc.addEventListener('close', onClose);
         dc.addEventListener('error', onError);
-        pollTimer = window.setInterval(check, 100);
+        pollTimer = window.setInterval(check, DRAIN_POLL_INTERVAL_MS);
         check();
       });
     };
 
+    const sendBinaryChunk = async (dc: RTCDataChannel, buf: ArrayBuffer): Promise<void> => {
+      if (dc.bufferedAmount > highWaterMark) {
+        await waitForBufferDrain(dc, lowWaterMark);
+      }
+      if (this.cancelled || dc.readyState !== 'open') {
+        throw new Error('Transfer cancelled');
+      }
+
+      try {
+        dc.send(buf);
+      } catch {
+        await waitForBufferDrain(dc, lowWaterMark);
+        if (this.cancelled || dc.readyState !== 'open') {
+          throw new Error('Transfer cancelled');
+        }
+        if (buf.byteLength > DEFAULT_CHUNK_SIZE) {
+          // Downgrade chunk size automatically if peer SCTP rejects frames > 64 KB
+          chunkSize = DEFAULT_CHUNK_SIZE;
+          for (let subOffset = 0; subOffset < buf.byteLength; subOffset += DEFAULT_CHUNK_SIZE) {
+            if (dc.bufferedAmount > highWaterMark) {
+              await waitForBufferDrain(dc, lowWaterMark);
+            }
+            if (this.cancelled || dc.readyState !== 'open') {
+              throw new Error('Transfer cancelled');
+            }
+            const subEnd = Math.min(subOffset + DEFAULT_CHUNK_SIZE, buf.byteLength);
+            dc.send(buf.slice(subOffset, subEnd));
+          }
+          return;
+        }
+        dc.send(buf);
+      }
+    };
+
     let batchAckReceived = false;
     let resolveBatchAck: (() => void) | null = null;
-
-    dc.onmessage = (event) => {
-      if (typeof event.data === 'string') {
-        try {
-          const msg = JSON.parse(event.data) as { type?: string };
-          if (msg.type === 'batch-ack') {
-            batchAckReceived = true;
-            resolveBatchAck?.();
-          }
-        } catch {
-          // ignore
-        }
-      }
-    };
-
-    // Replace connect-time onclose/onerror with transfer-time handlers
     let transferDone = false;
-    dc.onclose = () => {
-      if (!transferDone && !this.cancelled) {
-        resolveBatchAck?.();
-      }
-    };
-    dc.onerror = () => {
-      if (!transferDone && !this.cancelled) {
-        resolveBatchAck?.();
-      }
-    };
 
-    for (let i = 0; i < files.length; i += 1) {
-      if (this.cancelled) throw new Error('Transfer cancelled');
-      const file = files[i];
-
-      dc.send(
-        JSON.stringify({
-          type: 'file-start',
-          index: i,
-          name: file.name,
-          size: file.size,
-          mimeType: file.type || 'application/octet-stream'
-        })
-      );
-
-      let offset = 0;
-      let nextChunkPromise: Promise<ArrayBuffer> | null =
-        file.size > 0 ? file.slice(0, chunkSize).arrayBuffer() : null;
-
-      while (offset < file.size && nextChunkPromise) {
-        if (this.cancelled || dc.readyState !== 'open') {
-          throw new Error('Transfer cancelled');
+    for (const dc of channels) {
+      dc.onmessage = (event) => {
+        if (typeof event.data === 'string') {
+          try {
+            const msg = JSON.parse(event.data) as { type?: string };
+            if (msg.type === 'batch-ack') {
+              batchAckReceived = true;
+              resolveBatchAck?.();
+            }
+          } catch {
+            // ignore
+          }
         }
-        const buf = await nextChunkPromise;
-        const nextOffset = offset + buf.byteLength;
-        nextChunkPromise =
-          nextOffset < file.size
-            ? file.slice(nextOffset, nextOffset + chunkSize).arrayBuffer()
-            : null;
+      };
 
-        if (dc.bufferedAmount > HIGH_WATER_MARK) {
-          await waitForBufferDrain(LOW_WATER_MARK);
+      dc.onclose = () => {
+        if (!transferDone && !this.cancelled) {
+          resolveBatchAck?.();
         }
-        if (this.cancelled || dc.readyState !== 'open') {
-          throw new Error('Transfer cancelled');
+      };
+      dc.onerror = () => {
+        if (!transferDone && !this.cancelled) {
+          resolveBatchAck?.();
         }
+      };
+    }
 
-        try {
-          dc.send(buf);
-        } catch {
-          await waitForBufferDrain(LOW_WATER_MARK);
+    let fileCursor = 0;
+    const sendLane = async (dc: RTCDataChannel) => {
+      while (!this.cancelled) {
+        const i = fileCursor;
+        fileCursor += 1;
+        if (i >= files.length) break;
+
+        const file = files[i];
+        dc.send(
+          JSON.stringify({
+            type: 'file-start',
+            index: i,
+            name: file.name,
+            size: file.size,
+            mimeType: file.type || 'application/octet-stream'
+          })
+        );
+
+        let offset = 0;
+        let activeChunkSize = chunkSize;
+        let nextChunkPromise: Promise<ArrayBuffer> | null =
+          file.size > 0 ? file.slice(0, activeChunkSize).arrayBuffer() : null;
+
+        while (offset < file.size && nextChunkPromise) {
           if (this.cancelled || dc.readyState !== 'open') {
             throw new Error('Transfer cancelled');
           }
-          dc.send(buf);
+          const buf = await nextChunkPromise;
+          const nextOffset = offset + buf.byteLength;
+          activeChunkSize = chunkSize;
+          nextChunkPromise =
+            nextOffset < file.size
+              ? file.slice(nextOffset, nextOffset + activeChunkSize).arrayBuffer()
+              : null;
+
+          await sendBinaryChunk(dc, buf);
+
+          offset = nextOffset;
+          sentPerFile[i] = offset;
+          emitProgress(i);
         }
 
-        offset = nextOffset;
-        totalSent += buf.byteLength;
-        emitProgress(i);
+        dc.send(JSON.stringify({ type: 'file-end', index: i }));
+        sentPerFile[i] = file.size;
+        emitProgress(i, true);
       }
 
-      dc.send(JSON.stringify({ type: 'file-end', index: i }));
-      emitProgress(i, true);
+      await waitForBufferDrain(dc, 0);
+    };
+
+    await Promise.all(channels.map((dc) => sendLane(dc)));
+
+    if (this.cancelled) {
+      throw new Error('Transfer cancelled');
     }
 
-    dc.send(JSON.stringify({ type: 'batch-done' }));
+    const controlChannel = channels[0];
+    controlChannel.send(JSON.stringify({ type: 'batch-done', totalFiles: files.length }));
+    await waitForBufferDrain(controlChannel, 0);
 
-    // 1. Wait until 100% of queued SCTP bytes have left the local send buffer
-    await waitForBufferDrain(0);
-
-    // 2. Only now wait for the receiver's batch-ack (up to 15s) before closing
-    if (!batchAckReceived && dc.readyState === 'open' && !this.cancelled) {
+    if (!batchAckReceived && controlChannel.readyState === 'open' && !this.cancelled) {
       await new Promise<void>((resolve) => {
         const ackTimeout = window.setTimeout(() => {
           resolveBatchAck = null;
@@ -380,13 +487,28 @@ export class WebRtcTransferSession {
     onFileReady: (file: DownloadedFileLink) => void
   ): Promise<void> {
     const completionPromise = new Promise<void>((resolve, reject) => {
-      let currentMeta: { index: number; name: string; size: number; mimeType: string } | null = null;
-      let chunks: BlobPart[] = [];
-      let uncompactedBytes = 0;
       let totalReceived = 0;
       let lastEmit = 0;
       const speedTracker = new SpeedTracker();
       let completedCleanly = false;
+      let completedFilesCount = 0;
+      let expectedTotalFiles = expectedFiles.length;
+      let batchDoneSignaled = false;
+      let batchDoneChannel: RTCDataChannel | null = null;
+      let nextDownloadAt = 0;
+
+      const scheduleDownload = (url: string, fileName: string) => {
+        const now = performance.now();
+        const delay = Math.max(0, nextDownloadAt - now);
+        nextDownloadAt = Math.max(nextDownloadAt, now) + DOWNLOAD_STAGGER_MS;
+        if (delay === 0) {
+          triggerBrowserDownload(url, fileName);
+        } else {
+          window.setTimeout(() => {
+            triggerBrowserDownload(url, fileName);
+          }, delay);
+        }
+      };
 
       const emitProgress = (fileIndex: number, force = false) => {
         const now = performance.now();
@@ -400,9 +522,31 @@ export class WebRtcTransferSession {
         });
       };
 
+      const tryFinishBatch = () => {
+        if (!batchDoneSignaled || completedFilesCount < expectedTotalFiles || completedCleanly) {
+          return;
+        }
+        completedCleanly = true;
+        const replyChannel =
+          batchDoneChannel && batchDoneChannel.readyState === 'open'
+            ? batchDoneChannel
+            : this.dcs.find((c) => c.readyState === 'open');
+        if (replyChannel) {
+          try {
+            replyChannel.send(JSON.stringify({ type: 'batch-ack' }));
+          } catch {
+            // ignore
+          }
+        }
+        window.setTimeout(() => {
+          this.close();
+          resolve();
+        }, 300);
+      };
+
       const timeout = window.setTimeout(() => {
         this.cancelActiveWait = null;
-        if (!this.dc) {
+        if (this.dcs.length === 0) {
           reject(new WebRtcFallbackError('WebRTC incoming channel timed out'));
         }
       }, this.connectTimeoutMs + 1500);
@@ -424,7 +568,11 @@ export class WebRtcTransferSession {
         clearConnectTimer();
         const dc = event.channel;
         dc.binaryType = 'arraybuffer';
-        this.dc = dc;
+        this.dcs.push(dc);
+
+        let laneMeta: { index: number; name: string; size: number; mimeType: string } | null = null;
+        let laneChunks: BlobPart[] = [];
+        let laneUncompactedBytes = 0;
 
         dc.onmessage = (msgEvent) => {
           if (typeof msgEvent.data === 'string') {
@@ -435,46 +583,44 @@ export class WebRtcTransferSession {
                 name?: string;
                 size?: number;
                 mimeType?: string;
+                totalFiles?: number;
               };
 
               if (ctrl.type === 'file-start') {
                 const idx = ctrl.index ?? 0;
                 const fallbackMeta = expectedFiles[idx];
-                currentMeta = {
+                laneMeta = {
                   index: idx,
                   name: ctrl.name || fallbackMeta?.name || `file-${idx}`,
                   size: ctrl.size ?? fallbackMeta?.size ?? 0,
                   mimeType: ctrl.mimeType || fallbackMeta?.type || 'application/octet-stream'
                 };
-                chunks = [];
-                uncompactedBytes = 0;
+                laneChunks = [];
+                laneUncompactedBytes = 0;
                 emitProgress(idx, true);
-              } else if (ctrl.type === 'file-end' && currentMeta) {
-                const blob = new Blob(chunks, { type: currentMeta.mimeType });
+              } else if (ctrl.type === 'file-end' && laneMeta) {
+                const finishedMeta = laneMeta;
+                const blob = new Blob(laneChunks, { type: finishedMeta.mimeType });
                 const url = URL.createObjectURL(blob);
-                triggerBrowserDownload(url, currentMeta.name);
+                scheduleDownload(url, finishedMeta.name);
                 onFileReady({
-                  name: currentMeta.name,
-                  size: currentMeta.size || blob.size,
+                  name: finishedMeta.name,
+                  size: finishedMeta.size || blob.size,
                   url
                 });
-                chunks = [];
-                uncompactedBytes = 0;
-                emitProgress(currentMeta.index, true);
-                currentMeta = null;
+                laneChunks = [];
+                laneUncompactedBytes = 0;
+                laneMeta = null;
+                completedFilesCount += 1;
+                emitProgress(finishedMeta.index, true);
+                tryFinishBatch();
               } else if (ctrl.type === 'batch-done') {
-                completedCleanly = true;
-                if (dc.readyState === 'open') {
-                  try {
-                    dc.send(JSON.stringify({ type: 'batch-ack' }));
-                  } catch {
-                    // ignore
-                  }
+                batchDoneSignaled = true;
+                if (typeof ctrl.totalFiles === 'number' && ctrl.totalFiles >= 0) {
+                  expectedTotalFiles = ctrl.totalFiles;
                 }
-                window.setTimeout(() => {
-                  this.close();
-                  resolve();
-                }, 300);
+                batchDoneChannel = dc;
+                tryFinishBatch();
               }
             } catch {
               // ignore malformed control message
@@ -483,14 +629,14 @@ export class WebRtcTransferSession {
           }
 
           if (msgEvent.data instanceof ArrayBuffer) {
-            chunks.push(msgEvent.data);
-            uncompactedBytes += msgEvent.data.byteLength;
-            if (uncompactedBytes >= COMPACT_THRESHOLD_BYTES) {
-              chunks = [new Blob(chunks)];
-              uncompactedBytes = 0;
+            laneChunks.push(msgEvent.data);
+            laneUncompactedBytes += msgEvent.data.byteLength;
+            if (laneUncompactedBytes >= COMPACT_THRESHOLD_BYTES) {
+              laneChunks = [new Blob(laneChunks)];
+              laneUncompactedBytes = 0;
             }
             totalReceived += msgEvent.data.byteLength;
-            emitProgress(currentMeta?.index ?? 0);
+            emitProgress(laneMeta?.index ?? 0);
           }
         };
 
@@ -554,11 +700,14 @@ export class WebRtcTransferSession {
     this.closed = true;
     this.cancelActiveWait = null;
     this.pendingCandidates = [];
-    try {
-      this.dc?.close();
-    } catch {
-      // ignore
+    for (const dc of this.dcs) {
+      try {
+        dc.close();
+      } catch {
+        // ignore
+      }
     }
+    this.dcs = [];
     try {
       this.pc.close();
     } catch {

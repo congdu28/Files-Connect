@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express, { type Express } from 'express';
 import type { WebSocketServer } from 'ws';
+import { getIceServers } from './ice.js';
 import { getLanAddresses } from './network.js';
 import { createRelayRouter } from './relay.js';
 import { attachSignaling } from './signaling.js';
@@ -102,6 +103,16 @@ export function createAppServer(options: CreateAppServerOptions = {}): AppServer
       deploymentMode: isVercel ? 'vercel' : 'local',
       maxRelayFileBytes: isVercel ? 4 * 1024 * 1024 : null
     });
+  });
+
+  app.get('/api/ice-servers', async (_req, res) => {
+    try {
+      const payload = await getIceServers();
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.json(payload);
+    } catch {
+      res.status(500).json({ error: 'Unable to load ICE configuration' });
+    }
   });
 
   app.use('/api/relay', createRelayRouter({ maxFileBytes: maxRelayLimit }));

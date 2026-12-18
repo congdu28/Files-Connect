@@ -6,7 +6,12 @@ import { RadarStage } from './components/RadarStage';
 import { TransferList } from './components/TransferList';
 import { receiveFilesViaRelay, sendFilesViaRelay } from './services/relayTransfer';
 import { SignalingClient } from './services/signalingClient';
-import { WebRtcFallbackError, WebRtcTransferSession } from './services/webrtcTransfer';
+import {
+  hasTurnConfigured,
+  prefetchIceServers,
+  WebRtcFallbackError,
+  WebRtcTransferSession
+} from './services/webrtcTransfer';
 import type {
   ActiveTransport,
   DownloadedFileLink,
@@ -141,6 +146,7 @@ export default function App() {
   transfersRef.current = transfers;
 
   useEffect(() => {
+    void prefetchIceServers();
     fetch('/api/info')
       .then((res) => res.json() as Promise<ServerInfo>)
       .then((info) => {
@@ -383,7 +389,8 @@ export default function App() {
       const session = sessionsRef.current.get(transferId);
       if (!signaling || !session) return;
 
-      const rtcTimeoutMs = deploymentModeRef.current === 'vercel' ? 6500 : 3200;
+      const rtcTimeoutMs =
+        deploymentModeRef.current === 'vercel' ? (hasTurnConfigured() ? 8500 : 6500) : 3500;
       const rtc = new WebRtcTransferSession(transferId, peerId, signaling, rtcTimeoutMs);
       session.mode = 'webrtc';
       session.rtc = rtc;
@@ -625,7 +632,8 @@ export default function App() {
         case 'rtc-offer': {
           const session = sessionsRef.current.get(msg.transferId);
           if (!session || session.direction !== 'receive' || !session.meta || session.rtc) break;
-          const rtcTimeoutMs = deploymentModeRef.current === 'vercel' ? 6500 : 3200;
+          const rtcTimeoutMs =
+            deploymentModeRef.current === 'vercel' ? (hasTurnConfigured() ? 8500 : 6500) : 3500;
           const rtc = new WebRtcTransferSession(msg.transferId, msg.from, client, rtcTimeoutMs);
           session.rtc = rtc;
           session.mode = 'webrtc';
