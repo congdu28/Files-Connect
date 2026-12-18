@@ -1109,6 +1109,55 @@ export default function App() {
           }}
           onOpenQrModal={() => setQrOpen(true)}
         />
+
+        <footer className="app-footer" aria-label="Thông tin phiên bản và tác giả">
+          <div className="app-footer-inner">
+            <span className="author-chip" title="Tác giả: CD">
+              <svg
+                className="author-icon"
+                viewBox="0 0 24 24"
+                width="22"
+                height="22"
+                aria-hidden="true"
+              >
+                <defs>
+                  <linearGradient
+                    id="cd-author-grad"
+                    x1="0"
+                    y1="0"
+                    x2="24"
+                    y2="24"
+                    gradientUnits="userSpaceOnUse"
+                  >
+                    <stop offset="0%" stopColor="#4285F4" />
+                    <stop offset="52%" stopColor="#7B61FF" />
+                    <stop offset="100%" stopColor="#D96570" />
+                  </linearGradient>
+                </defs>
+                <rect width="24" height="24" rx="7" fill="url(#cd-author-grad)" />
+                <text
+                  x="12"
+                  y="15.5"
+                  textAnchor="middle"
+                  fill="#ffffff"
+                  fontSize="10.5"
+                  fontWeight="800"
+                  fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif"
+                  letterSpacing="-0.3"
+                >
+                  CD
+                </text>
+              </svg>
+              <span className="author-name">by CD</span>
+            </span>
+            <span className="footer-sep" aria-hidden="true">
+              •
+            </span>
+            <span className="version-badge" title={`Phiên bản ${__APP_VERSION__}`}>
+              {__APP_VERSION__}
+            </span>
+          </div>
+        </footer>
       </main>
 
       <TransferList
