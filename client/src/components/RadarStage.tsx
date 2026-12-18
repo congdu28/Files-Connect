@@ -5,10 +5,12 @@ import {
   Check,
   CheckSquare,
   Clock,
+  Copy,
   FileIcon,
   FileUp,
   Info,
   Laptop,
+  LogOut,
   MessageSquareText,
   Pencil,
   Plus,
@@ -22,6 +24,7 @@ import {
   Zap
 } from 'lucide-react';
 import type { PeerInfo, TransferItem, TransportMode } from '../types';
+import { copyToClipboard } from '../utils/device';
 import { formatBytes, formatSpeed } from '../utils/format';
 
 interface RadarStageProps {
@@ -47,6 +50,7 @@ interface RadarStageProps {
   onClearStagedFiles: () => void;
   onOpenTextModal: (targetPeers: PeerInfo[]) => void;
   onOpenQrModal: () => void;
+  onLeaveRoom: () => void;
 }
 
 const RING_RADIUS = 39;
@@ -80,7 +84,8 @@ export function RadarStage({
   onRemoveStagedFile,
   onClearStagedFiles,
   onOpenTextModal,
-  onOpenQrModal
+  onOpenQrModal,
+  onLeaveRoom
 }: RadarStageProps) {
   const peerFileInputRef = useRef<HTMLInputElement | null>(null);
   const stageFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -93,6 +98,16 @@ export function RadarStage({
 
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(deviceName);
+  const [copiedRoomCode, setCopiedRoomCode] = useState(false);
+  const copiedRoomTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedRoomTimerRef.current !== null) {
+        window.clearTimeout(copiedRoomTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setNameDraft(deviceName);
@@ -213,13 +228,28 @@ export function RadarStage({
     setEditingName(false);
   };
 
+  const handleCopyActiveRoom = async () => {
+    if (!isCustomRoom) return;
+    const ok = await copyToClipboard(activeRoomLabel);
+    if (ok) {
+      setCopiedRoomCode(true);
+      if (copiedRoomTimerRef.current !== null) {
+        window.clearTimeout(copiedRoomTimerRef.current);
+      }
+      copiedRoomTimerRef.current = window.setTimeout(() => {
+        copiedRoomTimerRef.current = null;
+        setCopiedRoomCode(false);
+      }, 1800);
+    }
+  };
+
   const stagedTotalBytes = useMemo(
     () => stagedFiles.reduce((sum, f) => sum + f.size, 0),
     [stagedFiles]
   );
 
   return (
-    <section className="radar-stage">
+    <section className={`radar-stage ${isCustomRoom ? 'radar-stage--in-room' : ''}`}>
       <input
         ref={peerFileInputRef}
         type="file"
@@ -286,13 +316,37 @@ export function RadarStage({
           </button>
         </div>
 
-        <span className={`room-pill ${isCustomRoom ? 'room-pill--custom' : ''}`}>
-          {isCustomRoom
-            ? `Phòng ${activeRoomLabel}`
-            : deploymentMode === 'vercel'
-              ? 'Cùng mạng Wi-Fi (Online)'
-              : 'Wi-Fi nội bộ (LAN)'}
-        </span>
+        {isCustomRoom ? (
+          <div className="room-banner" role="status" aria-label={`Đang trong phòng ${activeRoomLabel}`}>
+            <div className="room-banner-info">
+              <span className="room-live-dot" aria-hidden="true" />
+              <span className="room-banner-label">Đang trong phòng</span>
+              <button
+                type="button"
+                className="room-banner-code-btn"
+                onClick={handleCopyActiveRoom}
+                title="Chạm để sao chép mã phòng"
+              >
+                <strong className="tabular-nums">{activeRoomLabel}</strong>
+                {copiedRoomCode ? <Check size={13} /> : <Copy size={13} />}
+                {copiedRoomCode && <span className="room-copied-tag">Đã chép</span>}
+              </button>
+            </div>
+            <button
+              type="button"
+              className="room-leave-btn"
+              onClick={onLeaveRoom}
+              title="Rời khỏi phòng hiện tại và quay về mạng Wi-Fi chung"
+            >
+              <LogOut size={14} />
+              <span>Rời phòng</span>
+            </button>
+          </div>
+        ) : (
+          <span className="room-pill">
+            {deploymentMode === 'vercel' ? 'Cùng mạng Wi-Fi (Online)' : 'Wi-Fi nội bộ (LAN)'}
+          </span>
+        )}
 
         <p className="stage-subtitle">
           {!connected

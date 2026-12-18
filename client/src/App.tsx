@@ -1027,6 +1027,7 @@ export default function App() {
     const url = new URL(window.location.href);
     url.searchParams.delete('room');
     window.history.replaceState({}, '', url.toString());
+    showToast('Đã rời phòng • Quay về mạng Wi-Fi chung');
   };
 
   const handleManualRescan = useCallback(() => {
@@ -1146,6 +1147,7 @@ export default function App() {
             setTextTargetPeers(targetPeers);
           }}
           onOpenQrModal={() => setQrOpen(true)}
+          onLeaveRoom={handleLeaveRoom}
         />
 
         <footer className="app-footer" aria-label="Thông tin phiên bản và tác giả">

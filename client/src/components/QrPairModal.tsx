@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Globe, RefreshCw, Users, Wifi, X } from 'lucide-react';
+import { Check, Copy, LogOut, RefreshCw, Users, Wifi, X } from 'lucide-react';
 import QRCode from 'qrcode';
 import type { ServerInfo } from '../types';
 import { copyToClipboard } from '../utils/device';
@@ -278,9 +278,13 @@ export function QrPairModal({
                       <RefreshCw size={13} />
                       <span>Đổi mã</span>
                     </button>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={onLeaveRoom}>
-                      <Globe size={13} />
-                      <span>Về LAN</span>
+                    <button
+                      type="button"
+                      className="btn btn-danger-soft btn-sm"
+                      onClick={onLeaveRoom}
+                    >
+                      <LogOut size={13} />
+                      <span>Rời phòng</span>
                     </button>
                   </div>
                 </div>
