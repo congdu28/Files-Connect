@@ -1,11 +1,11 @@
 {
   "name": "Files Connect",
   "short_name": "FilesConnect",
-  "description": "Truyền file nhanh giữa các thiết bị qua Wi-Fi LAN và WebRTC P2P",
+  "description": "Truyền tệp tin, văn bản tức thì qua P2P WebRTC hoặc Relay đa thiết bị.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f5f5f7",
-  "theme_color": "#007aff",
+  "background_color": "#f6f8ff",
+  "theme_color": "#5b6ef5",
   "icons": [
     {
       "src": "/icon.svg",

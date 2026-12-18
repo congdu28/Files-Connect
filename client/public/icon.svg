@@ -1,14 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
   <defs>
-    <linearGradient id="appleBlue" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#5AC8FA" />
-      <stop offset="100%" stop-color="#007AFF" />
+    <linearGradient id="fc-gemini-bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4285F4" />
+      <stop offset="52%" stop-color="#7B61FF" />
+      <stop offset="100%" stop-color="#D96570" />
     </linearGradient>
+    <radialGradient id="fc-gemini-glow" cx="28%" cy="22%" r="72%">
+      <stop offset="0%" stop-color="#8AB4F8" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#7B61FF" stop-opacity="0" />
+    </radialGradient>
   </defs>
-  <rect width="128" height="128" rx="30" fill="url(#appleBlue)" />
-  <circle cx="64" cy="70" r="38" stroke="white" stroke-opacity="0.28" stroke-width="5.5" stroke-dasharray="178 65" stroke-dashoffset="18" stroke-linecap="round" transform="rotate(-135 64 70)" />
-  <circle cx="64" cy="70" r="25" stroke="white" stroke-opacity="0.55" stroke-width="5.5" stroke-dasharray="116 45" stroke-dashoffset="12" stroke-linecap="round" transform="rotate(-135 64 70)" />
-  <circle cx="64" cy="70" r="12" stroke="white" stroke-opacity="0.92" stroke-width="5.5" stroke-dasharray="56 24" stroke-dashoffset="6" stroke-linecap="round" transform="rotate(-135 64 70)" />
-  <circle cx="64" cy="70" r="4.5" fill="white" />
-  <path d="M51 98L64 82L77 98" stroke="white" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round" />
+  <rect width="128" height="128" rx="30" fill="url(#fc-gemini-bg)" />
+  <rect width="128" height="128" rx="30" fill="url(#fc-gemini-glow)" />
+  <circle cx="64" cy="64" r="44" stroke="#ffffff" stroke-opacity="0.24" stroke-width="2.5" />
+  <circle cx="64" cy="64" r="30" stroke="#ffffff" stroke-opacity="0.42" stroke-width="2.5" />
+  <path
+    d="M42 54h38m0 0-9.5-9.5M80 54l-9.5 9.5M86 74H48m0 0 9.5-9.5M48 74l9.5 9.5"
+    stroke="#ffffff"
+    stroke-width="6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
 </svg>

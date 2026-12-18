@@ -228,6 +228,7 @@ export function RadarStage({
       <div className="radar-ambient" aria-hidden="true">
         <span className="ambient-orb ambient-orb--1" />
         <span className="ambient-orb ambient-orb--2" />
+        <span className="ambient-orb ambient-orb--3" />
       </div>
 
       <div className="radar-rings" aria-hidden="true">
@@ -559,6 +560,29 @@ export function RadarStage({
                         {isCompleted && <span className="peer-complete-ripple" aria-hidden="true" />}
 
                         <svg className="peer-ring-svg" viewBox="0 0 84 84" aria-hidden="true">
+                          <defs>
+                            <linearGradient
+                              id={`sendGrad-${peer.id}`}
+                              x1="0%"
+                              y1="0%"
+                              x2="100%"
+                              y2="100%"
+                            >
+                              <stop offset="0%" stopColor="#4285F4" />
+                              <stop offset="52%" stopColor="#9B72CB" />
+                              <stop offset="100%" stopColor="#D96570" />
+                            </linearGradient>
+                            <linearGradient
+                              id={`recvGrad-${peer.id}`}
+                              x1="0%"
+                              y1="0%"
+                              x2="100%"
+                              y2="100%"
+                            >
+                              <stop offset="0%" stopColor="#06B6D4" />
+                              <stop offset="100%" stopColor="#34C759" />
+                            </linearGradient>
+                          </defs>
                           <circle className="peer-ring-track" cx="42" cy="42" r={RING_RADIUS} />
                           {ringProgress > 0 && (
                             <circle
@@ -566,6 +590,13 @@ export function RadarStage({
                               cx="42"
                               cy="42"
                               r={RING_RADIUS}
+                              stroke={
+                                isCompleted
+                                  ? undefined
+                                  : activeDirection === 'receive'
+                                    ? `url(#recvGrad-${peer.id})`
+                                    : `url(#sendGrad-${peer.id})`
+                              }
                               strokeDasharray={RING_CIRCUMFERENCE}
                               strokeDashoffset={dashOffset}
                             />
@@ -575,7 +606,7 @@ export function RadarStage({
                           )}
                         </svg>
 
-                        <div className="peer-avatar-circle">
+                        <div className={`peer-avatar-circle peer-avatar-circle--${peer.deviceType}`}>
                           <DeviceIcon type={peer.deviceType} />
                         </div>
 
