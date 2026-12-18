@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   QrCode,
+  RefreshCw,
   Send,
   ShieldCheck,
   Smartphone,
@@ -32,6 +33,8 @@ interface RadarStageProps {
   transportMode: TransportMode;
   deploymentMode?: 'local' | 'vercel';
   autoAccept: boolean;
+  isScanning: boolean;
+  onRescan: () => void;
   onChangeTransportMode: (mode: TransportMode) => void;
   onToggleAutoAccept: () => void;
   onRenameDevice: (nextName: string) => void;
@@ -64,6 +67,8 @@ export function RadarStage({
   transportMode,
   deploymentMode = 'local',
   autoAccept,
+  isScanning,
+  onRescan,
   onChangeTransportMode,
   onToggleAutoAccept,
   onRenameDevice,
@@ -242,14 +247,14 @@ export function RadarStage({
             className={`segmented-btn ${transportMode === 'auto' ? 'segmented-btn--active' : ''}`}
             onClick={() => onChangeTransportMode('auto')}
           >
-            {deploymentMode === 'vercel' ? 'P2P Tự động' : 'Tự động'}
+            {deploymentMode === 'vercel' ? 'P2P (Không giới hạn)' : 'Tự động (P2P)'}
           </button>
           <button
             type="button"
             className={`segmented-btn ${transportMode === 'relay' ? 'segmented-btn--active' : ''}`}
             onClick={() => onChangeTransportMode('relay')}
           >
-            {deploymentMode === 'vercel' ? 'Relay (<4MB)' : 'LAN Direct'}
+            {deploymentMode === 'vercel' ? 'Relay (≤ 4 MB)' : 'LAN Direct'}
           </button>
         </div>
 
@@ -271,6 +276,14 @@ export function RadarStage({
                 : peers.length > 0
                   ? 'Chạm vào thiết bị hoặc kéo thả tệp vào bất kỳ đâu để gửi'
                   : 'Đang tìm các thiết bị mở Files Connect ở gần bạn...'}
+        </p>
+
+        <p className="transport-note">
+          {deploymentMode === 'vercel'
+            ? transportMode === 'relay'
+              ? 'Đang bật Relay: đi qua máy chủ, giới hạn tối đa 4 MB/tệp (chọn P2P nếu gửi tệp lớn).'
+              : 'Ghi chú: P2P truyền trực tiếp không giới hạn dung lượng • Relay giới hạn 4 MB/tệp.'
+            : 'P2P & LAN Direct: truyền trực tiếp trong mạng nội bộ, không giới hạn dung lượng.'}
         </p>
 
         {stagedFiles.length > 0 && (
@@ -361,9 +374,13 @@ export function RadarStage({
               Mở <strong>Files Connect</strong> trên điện thoại hoặc máy tính cùng mạng Wi-Fi, hoặc quét mã QR để ghép cặp ngay.
             </p>
             <div className="empty-radar-actions">
-              <button type="button" className="btn btn-primary" onClick={onOpenQrModal}>
+              <button type="button" className="btn btn-primary" onClick={onRescan} disabled={isScanning}>
+                <RefreshCw size={17} className={isScanning ? 'spin' : ''} />
+                <span>{isScanning ? 'Đang tìm...' : 'Tìm thiết bị'}</span>
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={onOpenQrModal}>
                 <QrCode size={17} />
-                <span>Mở mã QR / Phòng</span>
+                <span>Mã QR / Phòng</span>
               </button>
               <button
                 type="button"
@@ -379,6 +396,11 @@ export function RadarStage({
                 <span>Chọn tệp trước</span>
               </button>
             </div>
+            {deploymentMode === 'vercel' && !isCustomRoom && (
+              <p className="empty-radar-tip">
+                Mẹo: Nếu 2 máy không tự thấy nhau (khác mạng hoặc IPv4/IPv6), hãy bấm <strong>Mã QR / Phòng</strong> để dùng chung mã 6 ký tự.
+              </p>
+            )}
           </div>
         ) : (
           <>
@@ -602,6 +624,16 @@ export function RadarStage({
             )}
 
             <div className="stage-toolbar">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onRescan}
+                disabled={isScanning}
+              >
+                <RefreshCw size={15} className={isScanning ? 'spin' : ''} />
+                <span>{isScanning ? 'Đang tìm...' : 'Tìm thiết bị'}</span>
+              </button>
+
               {stagedFiles.length === 0 && !multiSelectMode && (
                 <button
                   type="button"
@@ -689,18 +721,24 @@ export function RadarStage({
             </button>
           )}
           <span className="self-os-tag">({deviceOs})</span>
-
-          <button
-            type="button"
-            className={`auto-accept-toggle ${autoAccept ? 'auto-accept-toggle--on' : ''}`}
-            onClick={onToggleAutoAccept}
-            title="Tự động lưu file đến mà không cần bấm Chấp nhận mỗi lần"
-            aria-pressed={autoAccept}
-          >
-            <ShieldCheck size={14} />
-            <span>Tự động nhận</span>
-          </button>
         </div>
+
+        <button
+          type="button"
+          className={`auto-accept-card ${autoAccept ? 'auto-accept-card--on' : ''}`}
+          onClick={onToggleAutoAccept}
+          title="Tự động lưu file đến mà không cần bấm Chấp nhận mỗi lần"
+          aria-pressed={autoAccept}
+        >
+          <ShieldCheck size={18} />
+          <div className="auto-accept-meta">
+            <span className="auto-accept-title">Tự động nhận tệp</span>
+            <span className="auto-accept-state">{autoAccept ? 'Đang bật' : 'Đang tắt'}</span>
+          </div>
+          <span className="ios-switch" aria-hidden="true">
+            <span className="ios-switch-thumb" />
+          </span>
+        </button>
       </div>
     </section>
   );

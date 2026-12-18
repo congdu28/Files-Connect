@@ -110,3 +110,48 @@ export function isPrivateOrLoopbackIp(rawIp: string): boolean {
 
   return false;
 }
+
+/**
+ * Expand compressed IPv6 addresses and extract the first 4 hextets (/64 prefix)
+ * so devices on the same home/mobile Wi-Fi IPv6 network share a discovery group.
+ */
+export function expandIpv6Prefix64(rawIp: string): string | null {
+  const ip = normalizeIp(rawIp).toLowerCase();
+  if (!ip.includes(':')) return null;
+
+  const halves = ip.split('::');
+  if (halves.length > 2) return null;
+
+  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
+
+  if (halves.length === 1 && left.length !== 8) return null;
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 2 && missing < 0) return null;
+
+  const groups = [
+    ...left,
+    ...Array.from({ length: Math.max(0, missing) }, () => '0'),
+    ...right
+  ].map((g) => g.padStart(4, '0'));
+
+  if (groups.length !== 8) return null;
+  return groups.slice(0, 4).join(':');
+}
+
+/**
+ * Compute default discovery group key for a client IP.
+ */
+export function getNetworkGroupKey(rawIp: string): string {
+  const ip = normalizeIp(rawIp);
+  if (isPrivateOrLoopbackIp(ip)) {
+    return 'lan:local';
+  }
+  if (ip.includes(':')) {
+    const prefix64 = expandIpv6Prefix64(ip);
+    if (prefix64) {
+      return `net6:${prefix64}`;
+    }
+  }
+  return `net:${ip}`;
+}

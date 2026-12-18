@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type http from 'node:http';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
-import { isPrivateOrLoopbackIp, normalizeIp } from './network.js';
+import { getNetworkGroupKey, normalizeIp } from './network.js';
 
 export type DeviceType = 'mobile' | 'tablet' | 'desktop';
 
@@ -165,7 +165,7 @@ export function attachSignaling(server: http.Server): WebSocketServer {
       pickHeaderIp(req.headers['x-forwarded-for']) ??
       req.socket.remoteAddress;
     const ip = normalizeIp(rawIp);
-    const defaultGroup = isPrivateOrLoopbackIp(ip) ? 'lan:local' : `net:${ip}`;
+    const defaultGroup = getNetworkGroupKey(ip);
 
     const peer: ConnectedPeer = {
       id: crypto.randomUUID(),
@@ -261,6 +261,26 @@ export function attachSignaling(server: http.Server): WebSocketServer {
       }
 
       if (!peer.introduced) return;
+
+      if (type === 'refresh-peers') {
+        peer.alive = true;
+        const currentRoom = getActiveRoom(peer);
+        safeSend(ws, {
+          type: 'peers-sync',
+          room: currentRoom,
+          customRoom: peer.customRoom,
+          peers: getRoomPeers(currentRoom, peer.id)
+        });
+        broadcastToRoom(
+          currentRoom,
+          {
+            type: 'peer-joined',
+            peer: toPublicPeer(peer)
+          },
+          peer.id
+        );
+        return;
+      }
 
       if (type === 'update-profile') {
         peer.displayName = sanitizeString(msg.displayName, peer.displayName, 40);

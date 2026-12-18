@@ -100,6 +100,12 @@ export type ServerSignalMessage =
       customRoom: string | null;
       peers: PeerInfo[];
     }
+  | {
+      type: 'peers-sync';
+      room: string;
+      customRoom: string | null;
+      peers: PeerInfo[];
+    }
   | { type: 'peer-joined'; peer: PeerInfo }
   | { type: 'peer-updated'; peer: PeerInfo }
   | { type: 'peer-left'; peerId: string }

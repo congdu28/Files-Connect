@@ -194,6 +194,21 @@ export class SignalingClient {
     this.send({ type: 'leave-room' });
   }
 
+  rescan(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      if (this.reconnectTimer !== null) {
+        window.clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.backoffMs = 300;
+      this.connect();
+      return;
+    }
+
+    this.send({ type: 'refresh-peers' });
+    this.sendPing(2500);
+  }
+
   send(payload: Record<string, unknown>): boolean {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(payload));

@@ -97,6 +97,7 @@ export default function App() {
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
   const [stagedFiles, setStagedFiles] = useState<File[]>([]);
   const [globalDragActive, setGlobalDragActive] = useState(false);
+  const [isScanning, setIsScanning] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const signalingRef = useRef<SignalingClient | null>(null);
@@ -108,6 +109,8 @@ export default function App() {
   const autoAcceptRef = useRef<boolean>(autoAccept);
   const transfersRef = useRef<TransferItem[]>(transfers);
   const dragDepthRef = useRef(0);
+  const manualScanPendingRef = useRef(false);
+  const scanTimerRef = useRef<number | null>(null);
 
   peersRef.current = peers;
   transportModeRef.current = transportMode;
@@ -452,9 +455,23 @@ export default function App() {
     const unsubMsg = client.onMessage((msg: ServerSignalMessage) => {
       switch (msg.type) {
         case 'welcome':
-        case 'room-changed': {
+        case 'room-changed':
+        case 'peers-sync': {
           setPeers(msg.peers);
           setCustomRoom(msg.customRoom);
+          if (manualScanPendingRef.current && (msg.type === 'peers-sync' || msg.type === 'welcome')) {
+            manualScanPendingRef.current = false;
+            if (scanTimerRef.current !== null) {
+              window.clearTimeout(scanTimerRef.current);
+              scanTimerRef.current = null;
+            }
+            setIsScanning(false);
+            showToast(
+              msg.peers.length > 0
+                ? `Đã làm mới • Tìm thấy ${msg.peers.length} thiết bị`
+                : 'Đã quét lại • Chưa thấy thiết bị nào khác'
+            );
+          }
           break;
         }
         case 'peer-joined': {
@@ -907,6 +924,19 @@ export default function App() {
     window.history.replaceState({}, '', url.toString());
   };
 
+  const handleManualRescan = useCallback(() => {
+    setIsScanning(true);
+    manualScanPendingRef.current = true;
+    if (scanTimerRef.current !== null) {
+      window.clearTimeout(scanTimerRef.current);
+    }
+    scanTimerRef.current = window.setTimeout(() => {
+      scanTimerRef.current = null;
+      setIsScanning(false);
+    }, 900);
+    signalingRef.current?.rescan();
+  }, []);
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -923,14 +953,14 @@ export default function App() {
                 className={`segmented-btn ${transportMode === 'auto' ? 'segmented-btn--active' : ''}`}
                 onClick={() => setTransportMode('auto')}
               >
-                {deploymentMode === 'vercel' ? 'P2P Tự động' : 'Tự động'}
+                {deploymentMode === 'vercel' ? 'P2P (Không giới hạn)' : 'Tự động (P2P)'}
               </button>
               <button
                 type="button"
                 className={`segmented-btn ${transportMode === 'relay' ? 'segmented-btn--active' : ''}`}
                 onClick={() => setTransportMode('relay')}
               >
-                {deploymentMode === 'vercel' ? 'Relay (<4MB)' : 'LAN Direct'}
+                {deploymentMode === 'vercel' ? 'Relay (≤ 4 MB)' : 'LAN Direct'}
               </button>
             </div>
           </div>
@@ -982,6 +1012,8 @@ export default function App() {
           transportMode={transportMode}
           deploymentMode={deploymentMode}
           autoAccept={autoAccept}
+          isScanning={isScanning}
+          onRescan={handleManualRescan}
           onChangeTransportMode={setTransportMode}
           onToggleAutoAccept={() => {
             setAutoAccept((prev) => {
