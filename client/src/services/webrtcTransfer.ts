@@ -538,8 +538,8 @@ export class WebRtcTransferSession {
             if (this.cancelled || dc.readyState !== 'open') {
               throw new Error('Transfer cancelled');
             }
-            const buf = await nextChunkPromise;
-            const nextOffset = offset + buf.byteLength;
+            const buf: ArrayBuffer = await nextChunkPromise;
+            const nextOffset: number = offset + buf.byteLength;
             activeChunkSize = chunkSize;
             nextChunkPromise =
               nextOffset < file.size
@@ -623,9 +623,9 @@ export class WebRtcTransferSession {
             if (this.cancelled || dc.readyState !== 'open') {
               throw new Error('Transfer cancelled');
             }
-            const rawBuf = await nextChunkPromise;
-            const chunkLen = rawBuf.byteLength;
-            const nextPos = pos + chunkLen;
+            const rawBuf: ArrayBuffer = await nextChunkPromise;
+            const chunkLen: number = rawBuf.byteLength;
+            const nextPos: number = pos + chunkLen;
             payloadCap = Math.max(MIN_CHUNK_SIZE, chunkSize - STRIPE_HEADER_BYTES);
             nextChunkPromise =
               nextPos < blockEnd
