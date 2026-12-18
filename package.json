@@ -1,0 +1,16 @@
+{
+  "name": "files-connect",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local & P2P cross-device file sharing app (Web, PWA, and LAN direct stream)",
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "npm.cmd run build -w client && npm.cmd run build -w server",
+    "start": "node server/dist/index.js",
+    "typecheck": "npm.cmd run typecheck -w server && npm.cmd run typecheck -w client"
+  }
+}
