@@ -1148,7 +1148,7 @@ export default function App() {
                   CD
                 </text>
               </svg>
-              <span className="author-name">by CD</span>
+              <span className="author-name">© 2026 Designed by CD</span>
             </span>
             <span className="footer-sep" aria-hidden="true">
               •
