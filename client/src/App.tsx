@@ -35,6 +35,7 @@ import {
   getStoredDeviceName,
   saveDeviceName
 } from './utils/device';
+import { isValidRoomName, normalizeRoomName } from './utils/format';
 import {
   isSoundEnabled,
   playCompleteChime,
@@ -94,19 +95,20 @@ export default function App() {
   const initialRoom = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
     const fromUrl = params.get('room');
-    const cleanedUrl = fromUrl ? fromUrl.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
-    if (cleanedUrl.length >= 4) {
+    const normalizedUrl = fromUrl ? normalizeRoomName(fromUrl) : '';
+    if (isValidRoomName(normalizedUrl)) {
       try {
-        sessionStorage.setItem(ROOM_SESSION_KEY, cleanedUrl);
+        sessionStorage.setItem(ROOM_SESSION_KEY, normalizedUrl);
       } catch {
         // ignore
       }
-      return cleanedUrl;
+      return normalizedUrl;
     }
     try {
       const saved = sessionStorage.getItem(ROOM_SESSION_KEY);
-      if (saved && saved.trim().length >= 4) {
-        return saved.trim().toUpperCase();
+      const normalizedSaved = saved ? normalizeRoomName(saved) : '';
+      if (isValidRoomName(normalizedSaved)) {
+        return normalizedSaved;
       }
     } catch {
       // ignore
@@ -1257,17 +1259,22 @@ export default function App() {
   };
 
   const handleJoinRoom = (roomCode: string) => {
-    signalingRef.current?.joinRoom(roomCode);
-    setCustomRoom(roomCode);
+    const normalized = normalizeRoomName(roomCode);
+    if (!isValidRoomName(normalized)) {
+      showToast('Tên phòng cần 2–24 ký tự (chữ, số, - hoặc _)');
+      return;
+    }
+    signalingRef.current?.joinRoom(normalized);
+    setCustomRoom(normalized);
     try {
-      sessionStorage.setItem(ROOM_SESSION_KEY, roomCode);
+      sessionStorage.setItem(ROOM_SESSION_KEY, normalized);
     } catch {
       // ignore
     }
     const url = new URL(window.location.href);
-    url.searchParams.set('room', roomCode);
+    url.searchParams.set('room', normalized);
     window.history.replaceState({}, '', url.toString());
-    showToast(`Đã vào phòng ${roomCode}`);
+    showToast(`Đã vào phòng ${normalized}`);
   };
 
   const handleLeaveRoom = () => {
@@ -1361,13 +1368,13 @@ export default function App() {
               title={
                 customRoom
                   ? `Đang trong phòng ${customRoom} — bấm để quản lý`
-                  : 'Nhập hoặc tạo mã phòng 6 ký tự'
+                  : 'Tạo tên phòng hoặc nhập mã phòng'
               }
             >
               {customRoom ? (
                 <>
                   <span className="room-live-dot room-live-dot--sm" aria-hidden="true" />
-                  <span className="tabular-nums">{customRoom}</span>
+                  <span className="room-cta-code tabular-nums">{customRoom}</span>
                 </>
               ) : (
                 <>

@@ -234,7 +234,7 @@ export function QrPairModal({
           <div className="modal-switch-row">
             <button type="button" className="btn btn-ghost btn-sm btn-full" onClick={onOpenRoom}>
               <Hash size={14} />
-              <span>Nhập hoặc tạo mã phòng 6 ký tự</span>
+              <span>Tạo hoặc nhập tên phòng</span>
             </button>
           </div>
         </div>

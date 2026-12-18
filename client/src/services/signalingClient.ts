@@ -1,5 +1,6 @@
 import type { DeviceType, ServerSignalMessage } from '../types';
 import { generateId } from '../utils/device';
+import { normalizeRoomName } from '../utils/format';
 
 export interface HelloProfile {
   displayName: string;
@@ -276,7 +277,7 @@ export class SignalingClient {
   }
 
   joinRoom(roomCode: string): void {
-    const clean = roomCode.trim().toUpperCase();
+    const clean = normalizeRoomName(roomCode);
     this.profile = { ...this.profile, room: clean };
     this.send({ type: 'join-room', room: clean });
   }

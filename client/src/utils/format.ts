@@ -20,6 +20,29 @@ export function formatEta(remainingBytes: number, speedBps: number): string {
   return `${mins}m ${secs}s`;
 }
 
+export const ROOM_NAME_MIN_LENGTH = 2;
+export const ROOM_NAME_MAX_LENGTH = 24;
+const ROOM_NAME_RE = /^[A-Z0-9][A-Z0-9_-]{1,23}$/;
+
+export function normalizeRoomName(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'D')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^A-Z0-9_-]/g, '')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, ROOM_NAME_MAX_LENGTH)
+    .replace(/^[-_]+|[-_]+$/g, '');
+}
+
+export function isValidRoomName(raw: string): boolean {
+  return ROOM_NAME_RE.test(normalizeRoomName(raw));
+}
+
 export function generateRoomCode(length = 6): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 chars (power of 2 for unbiased masking)
   let result = '';

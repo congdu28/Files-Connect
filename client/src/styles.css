@@ -398,6 +398,14 @@ textarea {
   white-space: nowrap;
 }
 
+.room-cta-code {
+  display: inline-block;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .room-cta-btn--active {
   background: var(--ok-soft);
   color: var(--ok);
@@ -2290,6 +2298,7 @@ textarea {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
   padding: 5px 12px;
   border-radius: 999px;
   background: var(--ok-soft);
@@ -2298,6 +2307,8 @@ textarea {
   font-size: 0.8rem;
   font-weight: 700;
   letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 
 .room-modal-stack {
@@ -2307,8 +2318,8 @@ textarea {
 }
 
 .room-code-input {
-  letter-spacing: 0.14em;
-  font-weight: 700;
+  letter-spacing: 0.06em;
+  font-weight: 600;
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
 }
@@ -2319,6 +2330,18 @@ textarea {
   letter-spacing: 0.01em;
   text-transform: none;
   color: var(--text-tertiary);
+}
+
+.room-preview-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.room-preview-hint strong {
+  color: var(--accent);
+  letter-spacing: 0.04em;
 }
 
 .modal-divider {
@@ -2463,6 +2486,7 @@ textarea {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  max-width: 100%;
   background: transparent;
   border: none;
   padding: 2px 4px;
@@ -2471,9 +2495,11 @@ textarea {
 }
 
 .room-code-display {
-  letter-spacing: 0.12em;
-  font-size: 1.05rem;
+  letter-spacing: 0.08em;
+  font-size: 1rem;
   font-weight: 700;
+  overflow-wrap: anywhere;
+  text-align: left;
 }
 
 .room-actions-inline {
@@ -2669,6 +2695,10 @@ textarea {
     max-height: 88dvh;
     overflow-y: auto;
   }
+
+  .room-cta-code {
+    max-width: 130px;
+  }
 }
 
 /* 3. Large Mobile / Phablet (481px - 767px) */
@@ -2713,6 +2743,10 @@ textarea {
     min-height: 36px;
     font-size: 0.84rem;
     gap: 6px;
+  }
+
+  .room-cta-code {
+    max-width: 96px;
   }
 
   .btn {
@@ -2894,6 +2928,10 @@ textarea {
     gap: 4px;
   }
 
+  .room-cta-code {
+    max-width: 72px;
+  }
+
   .stage-segmented-mobile {
     width: 100%;
     max-width: 340px;
@@ -2971,7 +3009,7 @@ textarea {
 
   .room-code-input {
     padding: 9px 10px;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.04em;
   }
 
   .room-code-input::placeholder {

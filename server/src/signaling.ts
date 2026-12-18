@@ -64,7 +64,7 @@ const QUEUEABLE_AWAY_SIGNAL_TYPES = new Set([
   'transfer-resume-request'
 ]);
 
-const ROOM_CODE_RE = /^[A-Z0-9]{4,12}$/;
+const ROOM_CODE_RE = /^[A-Z0-9][A-Z0-9_-]{1,23}$/;
 const CLIENT_ID_RE = /^[a-zA-Z0-9_-]{16,64}$/;
 const TRANSFER_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 const ALLOWED_WS_PATHS = new Set(['/ws', '/api/ws', '/api/index']);
@@ -94,7 +94,18 @@ function safeSend(ws: WebSocket | null, payload: unknown): boolean {
 
 function sanitizeRoomCode(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const cleaned = raw.trim().toUpperCase();
+  const cleaned = raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'D')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^A-Z0-9_-]/g, '')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, 24)
+    .replace(/^[-_]+|[-_]+$/g, '');
   return ROOM_CODE_RE.test(cleaned) ? cleaned : null;
 }
 

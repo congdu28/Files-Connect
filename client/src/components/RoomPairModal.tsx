@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Hash, LogOut, Plus, QrCode, RefreshCw, X } from 'lucide-react';
+import { Check, Copy, Hash, LogOut, QrCode, Shuffle, Sparkles, X } from 'lucide-react';
 import { copyToClipboard } from '../utils/device';
-import { generateRoomCode } from '../utils/format';
+import { generateRoomCode, isValidRoomName, normalizeRoomName } from '../utils/format';
 
 interface RoomPairModalProps {
   open: boolean;
@@ -43,18 +43,23 @@ export function RoomPairModal({
 
   if (!open) return null;
 
-  const cleanedInput = roomInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const normalizedInput = normalizeRoomName(roomInput);
+  const canJoin = isValidRoomName(normalizedInput);
+  const showPreview =
+    Boolean(roomInput.trim()) &&
+    Boolean(normalizedInput) &&
+    normalizedInput !== roomInput.trim().toUpperCase();
 
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (cleanedInput.length >= 4) {
-      onJoinRoom(cleanedInput);
+    if (canJoin) {
+      onJoinRoom(normalizedInput);
       setRoomInput('');
       onClose();
     }
   };
 
-  const handleCreateOrRotateRoom = () => {
+  const handleCreateRandomRoom = () => {
     const code = generateRoomCode(6);
     onJoinRoom(code);
   };
@@ -80,7 +85,7 @@ export function RoomPairModal({
         className="modal-card"
         role="dialog"
         aria-modal="true"
-        aria-label="Nhập & tạo mã phòng"
+        aria-label="Tạo hoặc vào phòng"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="sheet-grabber" aria-hidden="true" />
@@ -90,9 +95,9 @@ export function RoomPairModal({
               <Hash size={20} />
             </span>
             <div>
-              <h3>Nhập & tạo mã phòng</h3>
+              <h3>Tạo hoặc vào phòng</h3>
               <p className="modal-sub">
-                Dùng chung mã phòng 6 ký tự để kết nối nhanh khi khác mạng Wi-Fi hoặc dùng 4G.
+                Tự đặt tên phòng dễ nhớ, tạo mã tự động 6 ký tự, hoặc nhập tên phòng từ thiết bị khác.
               </p>
             </div>
           </div>
@@ -104,32 +109,38 @@ export function RoomPairModal({
         <div className="room-modal-stack">
           <div className="control-block">
             <label className="control-label" htmlFor="room-code-join-input">
-              <span>Nhập mã phòng từ thiết bị khác</span>
+              <span>Tự đặt tên phòng hoặc nhập tên phòng có sẵn</span>
             </label>
             <form className="join-room-form" onSubmit={handleJoinSubmit}>
               <input
                 id="room-code-join-input"
                 type="text"
                 className="input-field room-code-input"
-                placeholder="VD: AB3K9Z"
+                placeholder="VD: NHOM-1 hoặc AB3K9Z"
                 value={roomInput}
-                maxLength={12}
-                autoCapitalize="characters"
+                maxLength={32}
                 autoComplete="off"
                 spellCheck={false}
-                onChange={(e) =>
-                  setRoomInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
-                }
+                onChange={(e) => setRoomInput(e.target.value)}
                 autoFocus
               />
               <button
                 type="submit"
                 className="btn btn-primary"
-                disabled={cleanedInput.length < 4}
+                disabled={!canJoin}
               >
-                Vào phòng
+                Vào / Tạo
               </button>
             </form>
+            {showPreview ? (
+              <p className="room-preview-hint">
+                Tên phòng sẽ dùng: <strong>{normalizedInput}</strong>
+              </p>
+            ) : (
+              <p className="muted-text">
+                2–24 ký tự (chữ, số, - hoặc _). Hai thiết bị nhập cùng tên sẽ tự thấy nhau.
+              </p>
+            )}
           </div>
 
           <div className="modal-divider" aria-hidden="true">
@@ -143,7 +154,7 @@ export function RoomPairModal({
                   type="button"
                   className="room-code-btn"
                   onClick={handleCopyRoom}
-                  title="Chạm để sao chép mã phòng"
+                  title="Chạm để sao chép tên phòng"
                 >
                   <span className="room-live-dot room-live-dot--sm" aria-hidden="true" />
                   <strong className="room-code-display tabular-nums">{customRoom}</strong>
@@ -154,10 +165,10 @@ export function RoomPairModal({
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
-                    onClick={handleCreateOrRotateRoom}
+                    onClick={handleCreateRandomRoom}
                   >
-                    <RefreshCw size={13} />
-                    <span>Đổi mã</span>
+                    <Shuffle size={13} />
+                    <span>Mã ngẫu nhiên</span>
                   </button>
                   <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenQr}>
                     <QrCode size={13} />
@@ -177,10 +188,10 @@ export function RoomPairModal({
               <button
                 type="button"
                 className="btn btn-secondary btn-full"
-                onClick={handleCreateOrRotateRoom}
+                onClick={handleCreateRandomRoom}
               >
-                <Plus size={16} />
-                <span>Tạo mã phòng 6 ký tự</span>
+                <Sparkles size={16} />
+                <span>Tạo mã tự động (6 ký tự)</span>
               </button>
             )}
           </div>

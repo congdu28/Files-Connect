@@ -504,7 +504,7 @@ export function RadarStage({
             </div>
             {deploymentMode === 'vercel' && !isCustomRoom && (
               <p className="empty-radar-tip">
-                Mẹo: Nếu 2 máy không tự thấy nhau (khác mạng hoặc IPv4/IPv6), hãy bấm <strong>Nhập phòng</strong> để nhập/tạo mã 6 ký tự hoặc quét <strong>Mã QR</strong>.
+                Mẹo: Nếu 2 máy không tự thấy nhau (khác mạng hoặc IPv4/IPv6), hãy bấm <strong>Nhập phòng</strong> để tự tạo tên phòng/mã 6 ký tự hoặc quét <strong>Mã QR</strong>.
               </p>
             )}
           </div>
