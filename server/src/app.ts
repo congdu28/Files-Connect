@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
@@ -12,6 +11,18 @@ import { attachSignaling } from './signaling.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const clientDistDir = path.resolve(__dirname, '../../client/dist');
+
+const CSP_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "connect-src 'self' ws: wss:",
+  "media-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'none'"
+].join('; ');
 
 export interface CreateAppServerOptions {
   serveStatic?: boolean;
@@ -26,6 +37,17 @@ export interface AppServerBundle {
   hasClientDist: boolean;
 }
 
+function isSameOriginHeader(originHeader: string | undefined, hostHeader: string | undefined): boolean {
+  if (!originHeader) return true;
+  if (!hostHeader) return false;
+  try {
+    const parsedOrigin = new URL(originHeader);
+    return parsedOrigin.host.toLowerCase() === hostHeader.trim().toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 export function createAppServer(options: CreateAppServerOptions = {}): AppServerBundle {
   const isVercel = Boolean(process.env.VERCEL);
   const port = options.port ?? 3000;
@@ -33,7 +55,29 @@ export function createAppServer(options: CreateAppServerOptions = {}): AppServer
 
   const app = express();
   app.disable('x-powered-by');
-  app.use(cors());
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Content-Security-Policy', CSP_POLICY);
+    next();
+  });
+
+  app.use((req, res, next) => {
+    const hostHeader = req.get('x-forwarded-host') ?? req.get('host');
+    cors({
+      origin: (origin, callback) => {
+        if (!origin) {
+          callback(null, false);
+          return;
+        }
+        callback(null, isSameOriginHeader(origin, hostHeader));
+      },
+      methods: ['GET', 'POST', 'OPTIONS']
+    })(req, res, next);
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -51,7 +95,6 @@ export function createAppServer(options: CreateAppServerOptions = {}): AppServer
     const effectivePort = headerPortMatch ? Number(headerPortMatch[1]) : port;
 
     res.json({
-      hostname: isVercel ? 'vercel-cloud' : os.hostname(),
       port: effectivePort,
       serverPort: port,
       lanAddresses,
@@ -72,6 +115,7 @@ export function createAppServer(options: CreateAppServerOptions = {}): AppServer
         next();
         return;
       }
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(clientDistDir, 'index.html'));
     });
   }

@@ -1,6 +1,6 @@
 export type DeviceType = 'mobile' | 'tablet' | 'desktop';
 
-export type TransportMode = 'auto' | 'webrtc' | 'relay';
+export type TransportMode = 'auto' | 'relay';
 
 export type ActiveTransport = 'webrtc' | 'relay';
 
@@ -78,7 +78,6 @@ export interface ServerLanAddress {
 }
 
 export interface ServerInfo {
-  hostname: string;
   port: number;
   serverPort: number;
   lanAddresses: ServerLanAddress[];

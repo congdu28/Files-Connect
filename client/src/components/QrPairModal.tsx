@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Globe, RefreshCw, Users, Wifi, X } from 'lucide-react';
 import QRCode from 'qrcode';
 import type { ServerInfo } from '../types';
@@ -8,6 +8,7 @@ import { generateRoomCode } from '../utils/format';
 interface QrPairModalProps {
   open: boolean;
   customRoom: string | null;
+  initialServerInfo?: ServerInfo | null;
   onClose: () => void;
   onJoinRoom: (roomCode: string) => void;
   onLeaveRoom: () => void;
@@ -16,17 +17,41 @@ interface QrPairModalProps {
 export function QrPairModal({
   open,
   customRoom,
+  initialServerInfo = null,
   onClose,
   onJoinRoom,
   onLeaveRoom
 }: QrPairModalProps) {
-  const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
-  const [selectedIp, setSelectedIp] = useState<string>('');
+  const [serverInfo, setServerInfo] = useState<ServerInfo | null>(initialServerInfo);
+  const [selectedIp, setSelectedIp] = useState<string>(
+    () => initialServerInfo?.primaryLanIp ?? initialServerInfo?.lanAddresses[0]?.address ?? ''
+  );
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [roomInput, setRoomInput] = useState<string>('');
   const [copiedUrl, setCopiedUrl] = useState<boolean>(false);
   const [copiedRoom, setCopiedRoom] = useState<boolean>(false);
   const [loadingInfo, setLoadingInfo] = useState<boolean>(false);
+  const copyUrlTimerRef = useRef<number | null>(null);
+  const copyRoomTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyUrlTimerRef.current !== null) window.clearTimeout(copyUrlTimerRef.current);
+      if (copyRoomTimerRef.current !== null) window.clearTimeout(copyRoomTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!initialServerInfo) return;
+    setServerInfo((prev) => prev ?? initialServerInfo);
+    setSelectedIp(
+      (prev) =>
+        prev ||
+        initialServerInfo.primaryLanIp ||
+        initialServerInfo.lanAddresses[0]?.address ||
+        ''
+    );
+  }, [initialServerInfo]);
 
   useEffect(() => {
     if (!open) return;
@@ -46,11 +71,9 @@ export function QrPairModal({
       .then((data) => {
         if (!active) return;
         setServerInfo(data);
-        if (!selectedIp && data.primaryLanIp) {
-          setSelectedIp(data.primaryLanIp);
-        } else if (!selectedIp && data.lanAddresses[0]?.address) {
-          setSelectedIp(data.lanAddresses[0].address);
-        }
+        setSelectedIp(
+          (prev) => prev || data.primaryLanIp || data.lanAddresses[0]?.address || ''
+        );
       })
       .catch(() => {
         // ignore fetch error
@@ -62,7 +85,7 @@ export function QrPairModal({
     return () => {
       active = false;
     };
-  }, [open, selectedIp]);
+  }, [open]);
 
   const isVercelCloud = serverInfo?.deploymentMode === 'vercel';
 
@@ -120,7 +143,11 @@ export function QrPairModal({
     const ok = await copyToClipboard(targetUrl);
     if (ok) {
       setCopiedUrl(true);
-      window.setTimeout(() => setCopiedUrl(false), 1800);
+      if (copyUrlTimerRef.current !== null) window.clearTimeout(copyUrlTimerRef.current);
+      copyUrlTimerRef.current = window.setTimeout(() => {
+        copyUrlTimerRef.current = null;
+        setCopiedUrl(false);
+      }, 1800);
     }
   };
 
@@ -129,7 +156,11 @@ export function QrPairModal({
     const ok = await copyToClipboard(customRoom);
     if (ok) {
       setCopiedRoom(true);
-      window.setTimeout(() => setCopiedRoom(false), 1800);
+      if (copyRoomTimerRef.current !== null) window.clearTimeout(copyRoomTimerRef.current);
+      copyRoomTimerRef.current = window.setTimeout(() => {
+        copyRoomTimerRef.current = null;
+        setCopiedRoom(false);
+      }, 1800);
     }
   };
 
@@ -150,7 +181,13 @@ export function QrPairModal({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card modal-card--wide" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-card modal-card--wide"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Kết nối thiết bị"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="sheet-grabber" aria-hidden="true" />
         <div className="modal-header">
           <div>

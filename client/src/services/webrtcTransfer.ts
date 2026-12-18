@@ -44,9 +44,15 @@ export class WebRtcFallbackError extends Error {
 }
 
 export function triggerBrowserDownload(url: string, fileName: string): void {
+  if (!url.startsWith('blob:') && !url.startsWith('/api/relay/')) {
+    return;
+  }
+  const safeFileName =
+    fileName.replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '_').trim().slice(0, 200) || 'download';
+
   const link = document.createElement('a');
   link.href = url;
-  link.download = fileName;
+  link.download = safeFileName;
   link.rel = 'noopener';
   link.style.display = 'none';
   document.body.appendChild(link);
@@ -61,6 +67,7 @@ export class WebRtcTransferSession {
   private remoteDescriptionSet = false;
   private cancelled = false;
   private closed = false;
+  private cancelActiveWait: ((err: Error) => void) | null = null;
   private readonly transferId: string;
   private readonly peerId: string;
   private readonly signaling: SignalingClient;
@@ -135,10 +142,22 @@ export class WebRtcTransferSession {
 
     const openPromise = new Promise<void>((resolve, reject) => {
       const timer = window.setTimeout(() => {
+        this.cancelActiveWait = null;
         reject(new WebRtcFallbackError('WebRTC connection timed out'));
       }, this.connectTimeoutMs);
 
-      const cleanup = () => window.clearTimeout(timer);
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        if (this.cancelActiveWait === onCancelWait) {
+          this.cancelActiveWait = null;
+        }
+      };
+
+      const onCancelWait = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      this.cancelActiveWait = onCancelWait;
 
       dc.onopen = () => {
         cleanup();
@@ -152,7 +171,9 @@ export class WebRtcTransferSession {
 
       dc.onclose = () => {
         cleanup();
-        if (!this.cancelled) {
+        if (this.cancelled) {
+          reject(new Error('Transfer cancelled'));
+        } else {
           reject(new WebRtcFallbackError('WebRTC data channel closed early'));
         }
       };
@@ -380,13 +401,27 @@ export class WebRtcTransferSession {
       };
 
       const timeout = window.setTimeout(() => {
+        this.cancelActiveWait = null;
         if (!this.dc) {
           reject(new WebRtcFallbackError('WebRTC incoming channel timed out'));
         }
       }, this.connectTimeoutMs + 1500);
 
-      this.pc.ondatachannel = (event) => {
+      const clearConnectTimer = () => {
         window.clearTimeout(timeout);
+        if (this.cancelActiveWait === onCancelWait) {
+          this.cancelActiveWait = null;
+        }
+      };
+
+      const onCancelWait = (err: Error) => {
+        clearConnectTimer();
+        reject(err);
+      };
+      this.cancelActiveWait = onCancelWait;
+
+      this.pc.ondatachannel = (event) => {
+        clearConnectTimer();
         const dc = event.channel;
         dc.binaryType = 'arraybuffer';
         this.dc = dc;
@@ -460,13 +495,22 @@ export class WebRtcTransferSession {
         };
 
         dc.onclose = () => {
-          if (!completedCleanly && !this.cancelled) {
+          clearConnectTimer();
+          if (completedCleanly) return;
+          if (this.cancelled) {
+            reject(new Error('Transfer cancelled'));
+          } else {
             reject(new Error('Sender disconnected before finishing transfer'));
           }
         };
 
         dc.onerror = (errEvent) => {
-          if (completedCleanly || this.cancelled) return;
+          clearConnectTimer();
+          if (completedCleanly) return;
+          if (this.cancelled) {
+            reject(new Error('Transfer cancelled'));
+            return;
+          }
           const detail = (errEvent as { error?: { message?: string } }).error?.message;
           reject(new Error(detail ? `WebRTC receive error: ${detail}` : 'WebRTC receive error'));
         };
@@ -474,7 +518,7 @@ export class WebRtcTransferSession {
 
       this.pc.onconnectionstatechange = () => {
         if (this.pc.connectionState === 'failed' && !completedCleanly) {
-          window.clearTimeout(timeout);
+          clearConnectTimer();
           reject(new WebRtcFallbackError('WebRTC ICE connection failed'));
         }
       };
@@ -499,12 +543,17 @@ export class WebRtcTransferSession {
 
   cancel(): void {
     this.cancelled = true;
+    const cancelWait = this.cancelActiveWait;
+    this.cancelActiveWait = null;
+    cancelWait?.(new Error('Transfer cancelled'));
     this.close();
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.cancelActiveWait = null;
+    this.pendingCandidates = [];
     try {
       this.dc?.close();
     } catch {

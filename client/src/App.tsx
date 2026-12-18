@@ -47,6 +47,7 @@ interface ActiveSessionHandle {
   meta?: FileMeta[];
   peerId: string;
   direction: 'send' | 'receive';
+  started?: boolean;
   fallbackTriggered?: boolean;
 }
 
@@ -104,6 +105,7 @@ export default function App() {
   const [peers, setPeers] = useState<PeerInfo[]>([]);
   const [customRoom, setCustomRoom] = useState<string | null>(initialRoom);
   const [transportMode, setTransportMode] = useState<TransportMode>('auto');
+  const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
   const [deploymentMode, setDeploymentMode] = useState<'local' | 'vercel'>('local');
   const [maxRelayFileBytes, setMaxRelayFileBytes] = useState<number | null>(null);
 
@@ -129,6 +131,7 @@ export default function App() {
   const dragDepthRef = useRef(0);
   const manualScanPendingRef = useRef(false);
   const scanTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   peersRef.current = peers;
   transportModeRef.current = transportMode;
@@ -141,6 +144,7 @@ export default function App() {
     fetch('/api/info')
       .then((res) => res.json() as Promise<ServerInfo>)
       .then((info) => {
+        setServerInfo(info);
         if (info.deploymentMode === 'vercel' || info.deploymentMode === 'local') {
           setDeploymentMode(info.deploymentMode);
         }
@@ -191,30 +195,47 @@ export default function App() {
     let sentinel: { release: () => Promise<void> } | null = null;
     let active = true;
 
-    nav.wakeLock
-      .request('screen')
-      .then((s) => {
-        if (!active) {
-          void s.release().catch(() => {});
-          return;
-        }
-        sentinel = s;
-      })
-      .catch(() => {
-        // WakeLock not supported or denied
-      });
+    const acquireWakeLock = () => {
+      if (!active || document.visibilityState !== 'visible' || sentinel) return;
+      nav.wakeLock
+        ?.request('screen')
+        .then((s) => {
+          if (!active) {
+            void s.release().catch(() => {});
+            return;
+          }
+          sentinel = s;
+        })
+        .catch(() => {
+          // WakeLock not supported or denied
+        });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        sentinel = null;
+        acquireWakeLock();
+      }
+    };
+
+    acquireWakeLock();
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
       if (sentinel) {
         void sentinel.release().catch(() => {});
       }
     };
   }, [hasActiveTransfer]);
 
-  // Revoke any retained blob URLs on unmount
+  // Revoke retained blob URLs & timers on unmount
   useEffect(() => {
     return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
       for (const item of transfersRef.current) {
         for (const dl of item.downloadLinks) {
           if (dl.url.startsWith('blob:')) {
@@ -227,8 +248,12 @@ export default function App() {
 
   const showToast = useCallback((message: string) => {
     setToast(message);
-    window.setTimeout(() => {
-      setToast((prev) => (prev === message ? null : prev));
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
     }, 3200);
   }, []);
 
@@ -511,23 +536,27 @@ export default function App() {
 
           const staleIds: string[] = [];
           for (const [tid, s] of sessionsRef.current.entries()) {
-            if (s.peerId === msg.peerId && s.direction === 'send') {
+            if (s.peerId === msg.peerId) {
               const currentItem = transfersRef.current.find((t) => t.id === tid);
-              if (currentItem?.status === 'waiting') {
+              if (currentItem?.status === 'waiting' || currentItem?.status === 'connecting') {
                 staleIds.push(tid);
               }
             }
           }
           for (const tid of staleIds) {
+            const staleSession = sessionsRef.current.get(tid);
+            staleSession?.rtc?.cancel();
+            staleSession?.abortController?.abort();
             sessionsRef.current.delete(tid);
             updateTransfer(tid, {
               status: 'error',
-              errorMessage: 'Thiết bị nhận đã ngắt kết nối'
+              errorMessage: 'Thiết bị đối tác đã ngắt kết nối'
             });
           }
           break;
         }
         case 'transfer-offer': {
+          if (!Array.isArray(msg.files) || msg.files.length === 0) break;
           const sender = peersRef.current.find((p) => p.id === msg.from);
           const totalBytes = msg.files.reduce((sum, f) => sum + f.size, 0);
           const offer: IncomingOffer = {
@@ -551,7 +580,8 @@ export default function App() {
         }
         case 'transfer-accept': {
           const session = sessionsRef.current.get(msg.transferId);
-          if (!session || session.direction !== 'send' || !session.files) break;
+          if (!session || session.direction !== 'send' || !session.files || session.started) break;
+          session.started = true;
           if (msg.transport === 'relay') {
             void startSenderRelay(msg.transferId, session.files);
           } else {
@@ -594,7 +624,7 @@ export default function App() {
         }
         case 'rtc-offer': {
           const session = sessionsRef.current.get(msg.transferId);
-          if (!session || session.direction !== 'receive' || !session.meta) break;
+          if (!session || session.direction !== 'receive' || !session.meta || session.rtc) break;
           const rtcTimeoutMs = deploymentModeRef.current === 'vercel' ? 6500 : 3200;
           const rtc = new WebRtcTransferSession(msg.transferId, msg.from, client, rtcTimeoutMs);
           session.rtc = rtc;
@@ -1170,6 +1200,7 @@ export default function App() {
       <QrPairModal
         open={qrOpen}
         customRoom={customRoom}
+        initialServerInfo={serverInfo}
         onClose={() => setQrOpen(false)}
         onJoinRoom={handleJoinRoom}
         onLeaveRoom={handleLeaveRoom}

@@ -20,12 +20,14 @@ const DISCONNECT_GRACE_MS = 3_000;
 function getOrCreateClientId(): string {
   try {
     const existing = sessionStorage.getItem(CLIENT_ID_SESSION_KEY);
-    if (existing && existing.trim()) return existing.trim();
-    const created = generateId(12);
+    if (existing && /^[a-zA-Z0-9_-]{16,64}$/.test(existing.trim())) {
+      return existing.trim();
+    }
+    const created = generateId(16);
     sessionStorage.setItem(CLIENT_ID_SESSION_KEY, created);
     return created;
   } catch {
-    return generateId(12);
+    return generateId(16);
   }
 }
 
@@ -35,6 +37,7 @@ export class SignalingClient {
   private heartbeatTimer: number | null = null;
   private pongTimeoutTimer: number | null = null;
   private disconnectGraceTimer: number | null = null;
+  private lastResumeCheckAt = 0;
   private backoffMs = 500;
   private disposed = false;
   private profile: HelloProfile;
@@ -64,7 +67,11 @@ export class SignalingClient {
         this.connect();
       } else if (this.ws.readyState === WebSocket.OPEN) {
         this.startHeartbeat();
-        this.sendPing(3500);
+        const now = Date.now();
+        if (now - this.lastResumeCheckAt >= 800) {
+          this.lastResumeCheckAt = now;
+          this.sendPing(3500);
+        }
       }
     };
 

@@ -21,8 +21,16 @@ export function formatEta(remainingBytes: number, speedBps: number): string {
 }
 
 export function generateRoomCode(length = 6): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 chars (power of 2 for unbiased masking)
   let result = '';
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(length);
+    globalThis.crypto.getRandomValues(bytes);
+    for (let i = 0; i < length; i += 1) {
+      result += chars.charAt(bytes[i] & 31);
+    }
+    return result;
+  }
   for (let i = 0; i < length; i += 1) {
     result += chars.charAt(Math.floor(Math.random() * chars.length));
   }

@@ -109,10 +109,23 @@ export async function sendFilesViaRelay(
               loadedPerFile[index] = file.size;
               emitProgress(index, true);
               resolve();
-            } else if (xhr.status === 408 || xhr.status === 502) {
-              reject(new TransientRelayError(`Upload failed (${xhr.status})`, xhr.status));
             } else {
-              reject(new Error(`Upload failed (${xhr.status})`));
+              let detail = '';
+              try {
+                const parsed = JSON.parse(xhr.responseText || '{}') as { error?: string };
+                if (typeof parsed.error === 'string' && parsed.error) detail = parsed.error;
+              } catch {
+                // ignore parse error
+              }
+              if (xhr.status === 413) {
+                reject(new Error(detail || 'Tệp vượt quá giới hạn Relay (4 MB). Vui lòng dùng P2P.'));
+              } else if (xhr.status === 408 || xhr.status === 502) {
+                reject(new TransientRelayError(detail || `Upload failed (${xhr.status})`, xhr.status));
+              } else if (xhr.status === 503) {
+                reject(new Error(detail || 'Máy chủ Relay đang bận, vui lòng thử lại'));
+              } else {
+                reject(new Error(detail || `Upload failed (${xhr.status})`));
+              }
             }
           };
 
@@ -201,10 +214,20 @@ export async function receiveFilesViaRelay(
       }
 
       if (!response.ok || !response.body) {
-        if (response.status === 408 || response.status === 502) {
-          throw new TransientRelayError(`Download failed (${response.status})`, response.status);
+        let detail = '';
+        try {
+          const parsed = (await response.json()) as { error?: string };
+          if (typeof parsed.error === 'string' && parsed.error) detail = parsed.error;
+        } catch {
+          // ignore parse error
         }
-        throw new Error(`Download failed (${response.status})`);
+        if (response.status === 408 || response.status === 502) {
+          throw new TransientRelayError(detail || `Download failed (${response.status})`, response.status);
+        }
+        if (response.status === 503) {
+          throw new Error(detail || 'Máy chủ Relay đang bận, vui lòng thử lại');
+        }
+        throw new Error(detail || `Download failed (${response.status})`);
       }
 
       const reader = response.body.getReader();

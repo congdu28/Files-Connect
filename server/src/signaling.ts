@@ -30,11 +30,18 @@ interface ConnectedPeer extends PublicPeerInfo {
   introduced: boolean;
   disconnectTimer: NodeJS.Timeout | null;
   queuedSignals: Array<Record<string, unknown>>;
+  msgCount: number;
+  msgWindowStart: number;
 }
 
 const DEFAULT_GRACE_HOLD_MS = 180_000;
 const HEARTBEAT_INTERVAL_MS = 45_000;
 const MAX_QUEUED_SIGNALS = 20;
+const MAX_WS_PAYLOAD_BYTES = 256 * 1024;
+const MAX_PEERS = 500;
+const RATE_WINDOW_MS = 5_000;
+const RATE_LIMIT_MAX = 80;
+const RATE_ABUSE_CLOSE_LIMIT = 200;
 
 const RELAYED_SIGNAL_TYPES = new Set([
   'transfer-offer',
@@ -52,6 +59,9 @@ const RELAYED_SIGNAL_TYPES = new Set([
 const QUEUEABLE_AWAY_SIGNAL_TYPES = new Set(['text-offer', 'transfer-offer']);
 
 const ROOM_CODE_RE = /^[A-Z0-9]{4,12}$/;
+const CLIENT_ID_RE = /^[a-zA-Z0-9_-]{16,64}$/;
+const TRANSFER_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
+const ALLOWED_WS_PATHS = new Set(['/ws', '/api/ws', '/api/index']);
 
 function getActiveRoom(peer: ConnectedPeer): string {
   return peer.customRoom ? `room:${peer.customRoom}` : peer.defaultGroup;
@@ -82,6 +92,12 @@ function sanitizeRoomCode(raw: unknown): string | null {
   return ROOM_CODE_RE.test(cleaned) ? cleaned : null;
 }
 
+function sanitizeClientId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim();
+  return CLIENT_ID_RE.test(cleaned) ? cleaned : null;
+}
+
 function sanitizeString(raw: unknown, fallback: string, maxLen = 64): string {
   if (typeof raw !== 'string') return fallback;
   const trimmed = raw.trim();
@@ -93,9 +109,122 @@ function sanitizeDeviceType(raw: unknown): DeviceType {
   return 'desktop';
 }
 
-const ALLOWED_WS_PATHS = new Set(['/ws', '/api/ws', '/api/index']);
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
-function pickHeaderIp(header: string | string[] | undefined): string | undefined {
+function sanitizeRelayedMessage(
+  type: string,
+  msg: Record<string, unknown>,
+  senderId: string
+): Record<string, unknown> | null {
+  if (type === 'text-offer') {
+    if (typeof msg.text !== 'string' || msg.text.length === 0 || msg.text.length > 50_000) {
+      return null;
+    }
+    const id = sanitizeString(msg.id, '', 64);
+    if (!id) return null;
+    return {
+      type,
+      from: senderId,
+      id,
+      text: msg.text
+    };
+  }
+
+  if (type === 'text-ack') {
+    const id = sanitizeString(msg.id, '', 64);
+    if (!id) return null;
+    return {
+      type,
+      from: senderId,
+      id
+    };
+  }
+
+  if (typeof msg.transferId !== 'string' || !TRANSFER_ID_RE.test(msg.transferId)) {
+    return null;
+  }
+  const transferId = msg.transferId;
+
+  switch (type) {
+    case 'transfer-offer': {
+      if (!Array.isArray(msg.files) || msg.files.length === 0 || msg.files.length > 200) {
+        return null;
+      }
+      const files: Array<{ name: string; size: number; type: string }> = [];
+      for (const item of msg.files) {
+        if (!isPlainObject(item)) return null;
+        const size = Number(item.size);
+        if (!Number.isFinite(size) || size < 0) return null;
+        files.push({
+          name: sanitizeString(item.name, 'file', 255),
+          size: Math.floor(size),
+          type: sanitizeString(item.type, 'application/octet-stream', 128)
+        });
+      }
+      const preferredTransport = msg.preferredTransport === 'relay' ? 'relay' : 'auto';
+      return {
+        type,
+        from: senderId,
+        transferId,
+        files,
+        preferredTransport
+      };
+    }
+
+    case 'transfer-accept':
+    case 'transport-fallback': {
+      const transport = msg.transport === 'relay' ? 'relay' : msg.transport === 'webrtc' ? 'webrtc' : null;
+      if (!transport) return null;
+      return {
+        type,
+        from: senderId,
+        transferId,
+        transport
+      };
+    }
+
+    case 'transfer-reject':
+    case 'transfer-cancel':
+      return {
+        type,
+        from: senderId,
+        transferId
+      };
+
+    case 'rtc-offer':
+    case 'rtc-answer': {
+      if (!isPlainObject(msg.sdp) || typeof msg.sdp.type !== 'string' || typeof msg.sdp.sdp !== 'string') {
+        return null;
+      }
+      return {
+        type,
+        from: senderId,
+        transferId,
+        sdp: {
+          type: msg.sdp.type,
+          sdp: msg.sdp.sdp
+        }
+      };
+    }
+
+    case 'rtc-ice': {
+      if (!isPlainObject(msg.candidate)) return null;
+      return {
+        type,
+        from: senderId,
+        transferId,
+        candidate: msg.candidate
+      };
+    }
+
+    default:
+      return null;
+  }
+}
+
+function pickFirstHeaderValue(header: string | string[] | undefined): string | undefined {
   if (typeof header === 'string') {
     return header.split(',')[0]?.trim();
   }
@@ -110,7 +239,11 @@ export function attachSignaling(
   options: SignalingOptions = {}
 ): WebSocketServer {
   const graceHoldMs = options.graceHoldMs ?? DEFAULT_GRACE_HOLD_MS;
-  const wss = new WebSocketServer({ noServer: true });
+  const trustProxy = Boolean(process.env.VERCEL) || process.env.TRUST_PROXY === '1';
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_WS_PAYLOAD_BYTES
+  });
   const peers = new Map<string, ConnectedPeer>();
 
   server.on('upgrade', (req, socket, head) => {
@@ -123,6 +256,37 @@ export function attachSignaling(
     }
 
     if (!ALLOWED_WS_PATHS.has(pathname)) {
+      socket.destroy();
+      return;
+    }
+
+    const originHeader = req.headers.origin;
+    if (originHeader !== undefined) {
+      const expectedHost = (
+        (trustProxy ? pickFirstHeaderValue(req.headers['x-forwarded-host']) : undefined) ??
+        req.headers.host ??
+        ''
+      )
+        .trim()
+        .toLowerCase();
+
+      let validOrigin = false;
+      try {
+        const originUrl = new URL(originHeader);
+        validOrigin = Boolean(expectedHost) && originUrl.host.toLowerCase() === expectedHost;
+      } catch {
+        validOrigin = false;
+      }
+
+      if (!validOrigin) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+    }
+
+    if (peers.size >= MAX_PEERS) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
@@ -216,10 +380,11 @@ export function attachSignaling(
   });
 
   wss.on('connection', (ws, req) => {
-    const rawIp =
-      pickHeaderIp(req.headers['x-vercel-forwarded-for']) ??
-      pickHeaderIp(req.headers['x-forwarded-for']) ??
-      req.socket.remoteAddress;
+    const rawIp = trustProxy
+      ? (pickFirstHeaderValue(req.headers['x-vercel-forwarded-for']) ??
+          pickFirstHeaderValue(req.headers['x-forwarded-for']) ??
+          req.socket.remoteAddress)
+      : req.socket.remoteAddress;
     const ip = normalizeIp(rawIp);
     const defaultGroup = getNetworkGroupKey(ip);
 
@@ -239,7 +404,9 @@ export function attachSignaling(
       missedPongs: 0,
       introduced: false,
       disconnectTimer: null,
-      queuedSignals: []
+      queuedSignals: [],
+      msgCount: 0,
+      msgWindowStart: Date.now()
     };
 
     peers.set(activePeer.id, activePeer);
@@ -253,9 +420,26 @@ export function attachSignaling(
     ws.on('message', (data: RawData) => {
       if (activePeer.ws !== ws) return;
 
+      const now = Date.now();
+      if (now - activePeer.msgWindowStart >= RATE_WINDOW_MS) {
+        activePeer.msgWindowStart = now;
+        activePeer.msgCount = 1;
+      } else {
+        activePeer.msgCount += 1;
+        if (activePeer.msgCount > RATE_ABUSE_CLOSE_LIMIT) {
+          ws.close(1008, 'Rate limit exceeded');
+          return;
+        }
+        if (activePeer.msgCount > RATE_LIMIT_MAX) {
+          return;
+        }
+      }
+
       let msg: Record<string, unknown>;
       try {
-        msg = JSON.parse(data.toString()) as Record<string, unknown>;
+        const parsed: unknown = JSON.parse(data.toString());
+        if (!isPlainObject(parsed)) return;
+        msg = parsed;
       } catch {
         return;
       }
@@ -271,10 +455,8 @@ export function attachSignaling(
       }
 
       if (type === 'hello') {
-        const incomingClientId =
-          typeof msg.clientId === 'string' && msg.clientId.trim()
-            ? msg.clientId.trim().slice(0, 64)
-            : null;
+        const incomingClientId = sanitizeClientId(msg.clientId);
+        const incomingRoom = sanitizeRoomCode(msg.room);
 
         let reattached = false;
         let previousRoom = getActiveRoom(activePeer);
@@ -282,10 +464,15 @@ export function attachSignaling(
 
         if (incomingClientId) {
           for (const existing of Array.from(peers.values())) {
+            const sameScope =
+              existing.defaultGroup === defaultGroup ||
+              (existing.customRoom !== null && existing.customRoom === incomingRoom);
+
             if (
               existing.introduced &&
               existing.id !== activePeer.id &&
-              existing.clientId === incomingClientId
+              existing.clientId === incomingClientId &&
+              sameScope
             ) {
               if (existing.disconnectTimer) {
                 clearTimeout(existing.disconnectTimer);
@@ -304,6 +491,8 @@ export function attachSignaling(
               peers.delete(activePeer.id);
               activePeer = existing;
               activePeer.ws = ws;
+              activePeer.ip = ip;
+              activePeer.defaultGroup = defaultGroup;
               activePeer.alive = true;
               activePeer.missedPongs = 0;
               activePeer.status = 'online';
@@ -320,7 +509,7 @@ export function attachSignaling(
         activePeer.deviceType = sanitizeDeviceType(msg.deviceType);
         activePeer.os = sanitizeString(msg.os, 'Unknown', 32);
         activePeer.browser = sanitizeString(msg.browser, 'Browser', 32);
-        activePeer.customRoom = sanitizeRoomCode(msg.room);
+        activePeer.customRoom = incomingRoom;
         activePeer.introduced = true;
         activePeer.status = 'online';
 
@@ -399,7 +588,7 @@ export function attachSignaling(
       if (type === 'join-room') {
         const nextRoomCode = sanitizeRoomCode(msg.room);
         if (!nextRoomCode) {
-          safeSend(ws, { type: 'error', message: 'Invalid room code' });
+          safeSend(ws, { type: 'error', message: 'Mã phòng không hợp lệ' });
           return;
         }
         if (activePeer.customRoom === nextRoomCode) {
@@ -458,15 +647,17 @@ export function attachSignaling(
         if (!target || !target.introduced) return;
         if (getActiveRoom(target) !== getActiveRoom(activePeer)) return;
 
-        const forwarded: Record<string, unknown> = { ...msg, from: activePeer.id };
+        const forwarded = sanitizeRelayedMessage(type, msg, activePeer.id);
+        if (!forwarded) return;
+
         if (safeSend(target.ws, forwarded)) {
           return;
         }
 
         if (target.status === 'away') {
-          if (type === 'transfer-cancel' && typeof msg.transferId === 'string') {
+          if (type === 'transfer-cancel' && typeof forwarded.transferId === 'string') {
             target.queuedSignals = target.queuedSignals.filter(
-              (q) => !(q.type === 'transfer-offer' && q.transferId === msg.transferId)
+              (q) => !(q.type === 'transfer-offer' && q.transferId === forwarded.transferId)
             );
             return;
           }
@@ -479,8 +670,8 @@ export function attachSignaling(
             safeSend(ws, {
               type: 'signal-queued',
               to: target.id,
-              transferId: msg.transferId,
-              id: msg.id
+              transferId: forwarded.transferId,
+              id: forwarded.id
             });
           }
         }

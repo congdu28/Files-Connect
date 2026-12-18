@@ -1,9 +1,11 @@
-const CACHE_NAME = 'files-connect-v1';
+const CACHE_NAME = 'files-connect-v2';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(['/', '/manifest.webmanifest', '/icon.svg']).catch(() => {}))
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(['/', '/manifest.webmanifest', '/icon.svg']).catch(() => {}))
   );
 });
 
@@ -28,12 +30,15 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(req)
       .then((res) => {
-        if (res.ok && url.origin === self.location.origin) {
+        if (res.status === 200 && res.type === 'basic' && url.origin === self.location.origin) {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
         }
         return res;
       })
-      .catch(() => caches.match(req))
+      .catch(async () => {
+        const cached = await caches.match(req);
+        return cached ?? new Response('Offline', { status: 503, statusText: 'Offline' });
+      })
   );
 });

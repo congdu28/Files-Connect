@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -57,7 +57,7 @@ export function IncomingFileModal({
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-card">
+      <div className="modal-card" role="dialog" aria-modal="true" aria-label="Nhận tệp đến">
         <div className="sheet-grabber" aria-hidden="true" />
         <div className="modal-header">
           <div className="modal-title-icon">
@@ -112,6 +112,15 @@ interface IncomingTextModalProps {
 
 export function IncomingTextModal({ incomingText, onClose }: IncomingTextModalProps) {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!incomingText) return;
@@ -125,19 +134,39 @@ export function IncomingTextModal({ incomingText, onClose }: IncomingTextModalPr
   if (!incomingText) return null;
 
   const trimmed = incomingText.text.trim();
-  const isHttpUrl = /^https?:\/\/\S+$/i.test(trimmed);
+  let isHttpUrl = false;
+  if (/^https?:\/\/\S+$/i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      isHttpUrl = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      isHttpUrl = false;
+    }
+  }
 
   const handleCopy = async () => {
     const ok = await copyToClipboard(incomingText.text);
     if (ok) {
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     }
   };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Tin nhắn từ ${incomingText.peerName}`}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="sheet-grabber" aria-hidden="true" />
         <div className="modal-header">
           <div className="modal-title-icon">
@@ -228,7 +257,13 @@ export function SendTextModal({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Gửi tin nhắn tới ${targetTitle}`}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="sheet-grabber" aria-hidden="true" />
         <div className="modal-header">
           <div className="modal-title-icon">

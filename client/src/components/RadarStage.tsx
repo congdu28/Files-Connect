@@ -138,6 +138,16 @@ export function RadarStage({
     [transfers]
   );
 
+  const latestTransferByPeer = useMemo(() => {
+    const map = new Map<string, TransferItem>();
+    for (const item of transfers) {
+      if (!map.has(item.peerId)) {
+        map.set(item.peerId, item);
+      }
+    }
+    return map;
+  }, [transfers]);
+
   const togglePeerSelection = (peerId: string) => {
     setSelectedPeerIds((prev) =>
       prev.includes(peerId) ? prev.filter((id) => id !== peerId) : [...prev, peerId]
@@ -199,7 +209,10 @@ export function RadarStage({
     setEditingName(false);
   };
 
-  const stagedTotalBytes = stagedFiles.reduce((sum, f) => sum + f.size, 0);
+  const stagedTotalBytes = useMemo(
+    () => stagedFiles.reduce((sum, f) => sum + f.size, 0),
+    [stagedFiles]
+  );
 
   return (
     <section className="radar-stage">
@@ -437,7 +450,7 @@ export function RadarStage({
                 const isDragOver = dragOverPeerId === peer.id;
                 const isSelected = multiSelectMode && selectedPeerIds.includes(peer.id);
                 const isAway = peer.status === 'away';
-                const latestTransfer = transfers.find((t) => t.peerId === peer.id);
+                const latestTransfer = latestTransferByPeer.get(peer.id);
 
                 let ringProgress = 0;
                 let nodeStateClass = '';
