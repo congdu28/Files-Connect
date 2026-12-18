@@ -1,7 +1,19 @@
 import type { DownloadedFileLink, FileMeta } from '../types';
+import { SpeedTracker } from '../utils/format';
 import { triggerBrowserDownload, type TransferProgress } from './webrtcTransfer';
 
 const STREAM_TO_DISK_THRESHOLD_BYTES = 250 * 1024 * 1024;
+const PARALLEL_FILE_MAX_BYTES = 100 * 1024 * 1024;
+const PARALLEL_WORKERS = 3;
+
+class TransientRelayError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
 
 function buildRelayUrl(transferId: string, index: number, meta: FileMeta): string {
   const params = new URLSearchParams({
@@ -12,77 +24,127 @@ function buildRelayUrl(transferId: string, index: number, meta: FileMeta): strin
   return `/api/relay/${encodeURIComponent(transferId)}/${index}?${params.toString()}`;
 }
 
+function determineConcurrency(sizes: number[]): number {
+  if (sizes.length <= 1) return 1;
+  const hasHugeFile = sizes.some((s) => s > PARALLEL_FILE_MAX_BYTES);
+  return hasHugeFile ? 1 : Math.min(PARALLEL_WORKERS, sizes.length);
+}
+
+async function runWithRetry(
+  fn: () => Promise<void>,
+  abortSignal: AbortSignal
+): Promise<void> {
+  try {
+    await fn();
+  } catch (err) {
+    if (abortSignal.aborted) throw err;
+    const isTransient =
+      err instanceof TransientRelayError &&
+      (err.status === 0 || err.status === 408 || err.status === 502);
+    if (!isTransient) throw err;
+
+    await new Promise((resolve) => window.setTimeout(resolve, 450));
+    if (abortSignal.aborted) throw new Error('Transfer cancelled');
+    await fn();
+  }
+}
+
 export async function sendFilesViaRelay(
   transferId: string,
   files: File[],
   onProgress: (progress: TransferProgress) => void,
   abortSignal: AbortSignal
 ): Promise<void> {
-  const startTime = performance.now();
-  let completedBytes = 0;
+  const speedTracker = new SpeedTracker();
+  const loadedPerFile = new Array<number>(files.length).fill(0);
+  let lastEmit = 0;
 
-  for (let i = 0; i < files.length; i += 1) {
-    if (abortSignal.aborted) {
-      throw new Error('Transfer cancelled');
-    }
-
-    const file = files[i];
-    await new Promise<void>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      const url = `/api/relay/${encodeURIComponent(transferId)}/${i}`;
-
-      const onAbort = () => {
-        xhr.abort();
-        reject(new Error('Transfer cancelled'));
-      };
-      abortSignal.addEventListener('abort', onAbort, { once: true });
-
-      xhr.open('POST', url, true);
-      xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
-      xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
-      xhr.setRequestHeader('X-File-Size', String(file.size));
-      xhr.setRequestHeader('X-File-Type', file.type || 'application/octet-stream');
-
-      xhr.upload.onprogress = (event) => {
-        const loadedInFile = event.lengthComputable ? event.loaded : 0;
-        const totalTransferred = completedBytes + loadedInFile;
-        const elapsedSec = Math.max((performance.now() - startTime) / 1000, 0.05);
-        onProgress({
-          transferredBytes: totalTransferred,
-          speedBps: totalTransferred / elapsedSec,
-          currentFileIndex: i
-        });
-      };
-
-      xhr.onload = () => {
-        abortSignal.removeEventListener('abort', onAbort);
-        if (xhr.status >= 200 && xhr.status < 300) {
-          completedBytes += file.size;
-          const elapsedSec = Math.max((performance.now() - startTime) / 1000, 0.05);
-          onProgress({
-            transferredBytes: completedBytes,
-            speedBps: completedBytes / elapsedSec,
-            currentFileIndex: i
-          });
-          resolve();
-        } else {
-          reject(new Error(`Upload failed (${xhr.status})`));
-        }
-      };
-
-      xhr.onerror = () => {
-        abortSignal.removeEventListener('abort', onAbort);
-        reject(new Error('Network error during LAN relay upload'));
-      };
-
-      xhr.onabort = () => {
-        abortSignal.removeEventListener('abort', onAbort);
-        reject(new Error('Transfer cancelled'));
-      };
-
-      xhr.send(file);
+  const emitProgress = (currentFileIndex: number, force = false) => {
+    const now = performance.now();
+    const totalTransferred = loadedPerFile.reduce((sum, v) => sum + v, 0);
+    const speedBps = speedTracker.push(totalTransferred, now);
+    if (!force && now - lastEmit < 90) return;
+    lastEmit = now;
+    onProgress({
+      transferredBytes: totalTransferred,
+      speedBps,
+      currentFileIndex
     });
-  }
+  };
+
+  const uploadOne = async (index: number): Promise<void> => {
+    const file = files[index];
+    await runWithRetry(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          if (abortSignal.aborted) {
+            reject(new Error('Transfer cancelled'));
+            return;
+          }
+
+          const xhr = new XMLHttpRequest();
+          const url = `/api/relay/${encodeURIComponent(transferId)}/${index}`;
+
+          const onAbort = () => {
+            xhr.abort();
+            reject(new Error('Transfer cancelled'));
+          };
+          abortSignal.addEventListener('abort', onAbort, { once: true });
+
+          xhr.open('POST', url, true);
+          xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+          xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
+          xhr.setRequestHeader('X-File-Size', String(file.size));
+          xhr.setRequestHeader('X-File-Type', file.type || 'application/octet-stream');
+
+          xhr.upload.onprogress = (event) => {
+            const loaded = event.lengthComputable ? event.loaded : 0;
+            loadedPerFile[index] = Math.max(loadedPerFile[index], loaded);
+            emitProgress(index);
+          };
+
+          xhr.onload = () => {
+            abortSignal.removeEventListener('abort', onAbort);
+            if (xhr.status >= 200 && xhr.status < 300) {
+              loadedPerFile[index] = file.size;
+              emitProgress(index, true);
+              resolve();
+            } else if (xhr.status === 408 || xhr.status === 502) {
+              reject(new TransientRelayError(`Upload failed (${xhr.status})`, xhr.status));
+            } else {
+              reject(new Error(`Upload failed (${xhr.status})`));
+            }
+          };
+
+          xhr.onerror = () => {
+            abortSignal.removeEventListener('abort', onAbort);
+            reject(new TransientRelayError('Network error during LAN relay upload', 0));
+          };
+
+          xhr.onabort = () => {
+            abortSignal.removeEventListener('abort', onAbort);
+            reject(new Error('Transfer cancelled'));
+          };
+
+          xhr.send(file);
+        }),
+      abortSignal
+    );
+  };
+
+  const concurrency = determineConcurrency(files.map((f) => f.size));
+  let cursor = 0;
+
+  const worker = async () => {
+    while (!abortSignal.aborted) {
+      const idx = cursor;
+      cursor += 1;
+      if (idx >= files.length) break;
+      await uploadOne(idx);
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
 }
 
 export async function receiveFilesViaRelay(
@@ -92,76 +154,99 @@ export async function receiveFilesViaRelay(
   onFileReady: (file: DownloadedFileLink) => void,
   abortSignal: AbortSignal
 ): Promise<void> {
-  const startTime = performance.now();
-  let completedBytes = 0;
+  const speedTracker = new SpeedTracker();
+  const loadedPerFile = new Array<number>(filesMeta.length).fill(0);
+  let lastEmit = 0;
 
-  for (let i = 0; i < filesMeta.length; i += 1) {
+  const emitProgress = (currentFileIndex: number, force = false) => {
+    const now = performance.now();
+    const totalTransferred = loadedPerFile.reduce((sum, v) => sum + v, 0);
+    const speedBps = speedTracker.push(totalTransferred, now);
+    if (!force && now - lastEmit < 90) return;
+    lastEmit = now;
+    onProgress({
+      transferredBytes: totalTransferred,
+      speedBps,
+      currentFileIndex
+    });
+  };
+
+  const downloadOne = async (index: number): Promise<void> => {
     if (abortSignal.aborted) {
       throw new Error('Transfer cancelled');
     }
 
-    const meta = filesMeta[i];
-    const url = buildRelayUrl(transferId, i, meta);
+    const meta = filesMeta[index];
+    const url = buildRelayUrl(transferId, index, meta);
 
     if (meta.size > STREAM_TO_DISK_THRESHOLD_BYTES) {
       triggerBrowserDownload(url, meta.name);
       onFileReady({ name: meta.name, size: meta.size, url });
-      completedBytes += meta.size;
-      const elapsedSec = Math.max((performance.now() - startTime) / 1000, 0.05);
-      onProgress({
-        transferredBytes: completedBytes,
-        speedBps: completedBytes / elapsedSec,
-        currentFileIndex: i
-      });
+      loadedPerFile[index] = meta.size;
+      emitProgress(index, true);
       await new Promise((r) => window.setTimeout(r, 800));
-      continue;
+      return;
     }
 
-    const response = await fetch(url, { signal: abortSignal });
-    if (!response.ok || !response.body) {
-      throw new Error(`Download failed (${response.status})`);
-    }
+    await runWithRetry(async () => {
+      let response: Response;
+      try {
+        response = await fetch(url, { signal: abortSignal });
+      } catch (err) {
+        if (abortSignal.aborted) throw new Error('Transfer cancelled');
+        throw new TransientRelayError(
+          err instanceof Error ? err.message : 'Network error',
+          0
+        );
+      }
 
-    const reader = response.body.getReader();
-    const chunks: BlobPart[] = [];
-    let fileReceived = 0;
-    let lastEmit = 0;
+      if (!response.ok || !response.body) {
+        if (response.status === 408 || response.status === 502) {
+          throw new TransientRelayError(`Download failed (${response.status})`, response.status);
+        }
+        throw new Error(`Download failed (${response.status})`);
+      }
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        fileReceived += value.byteLength;
-        const now = performance.now();
-        if (now - lastEmit >= 100) {
-          lastEmit = now;
-          const totalTransferred = completedBytes + fileReceived;
-          const elapsedSec = Math.max((now - startTime) / 1000, 0.05);
-          onProgress({
-            transferredBytes: totalTransferred,
-            speedBps: totalTransferred / elapsedSec,
-            currentFileIndex: i
-          });
+      const reader = response.body.getReader();
+      const chunks: BlobPart[] = [];
+      let fileReceived = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          fileReceived += value.byteLength;
+          loadedPerFile[index] = Math.max(loadedPerFile[index], fileReceived);
+          emitProgress(index);
         }
       }
+
+      loadedPerFile[index] = Math.max(loadedPerFile[index], fileReceived);
+      emitProgress(index, true);
+
+      const blob = new Blob(chunks, { type: meta.type || 'application/octet-stream' });
+      const blobUrl = URL.createObjectURL(blob);
+      triggerBrowserDownload(blobUrl, meta.name);
+      onFileReady({
+        name: meta.name,
+        size: meta.size || blob.size,
+        url: blobUrl
+      });
+    }, abortSignal);
+  };
+
+  const concurrency = determineConcurrency(filesMeta.map((f) => f.size));
+  let cursor = 0;
+
+  const worker = async () => {
+    while (!abortSignal.aborted) {
+      const idx = cursor;
+      cursor += 1;
+      if (idx >= filesMeta.length) break;
+      await downloadOne(idx);
     }
+  };
 
-    completedBytes += fileReceived;
-    const elapsedSec = Math.max((performance.now() - startTime) / 1000, 0.05);
-    onProgress({
-      transferredBytes: completedBytes,
-      speedBps: completedBytes / elapsedSec,
-      currentFileIndex: i
-    });
-
-    const blob = new Blob(chunks, { type: meta.type || 'application/octet-stream' });
-    const blobUrl = URL.createObjectURL(blob);
-    triggerBrowserDownload(blobUrl, meta.name);
-    onFileReady({
-      name: meta.name,
-      size: meta.size || blob.size,
-      url: blobUrl
-    });
-  }
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
 }

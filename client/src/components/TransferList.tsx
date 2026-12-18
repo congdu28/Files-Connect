@@ -72,6 +72,14 @@ export function TransferList({ transfers, onCancel, onClearFinished }: TransferL
       }%`
     : `Hoạt động (${transfers.length})`;
 
+  const handleDownloadAll = (item: TransferItem) => {
+    item.downloadLinks.forEach((dl, idx) => {
+      window.setTimeout(() => {
+        triggerBrowserDownload(dl.url, dl.name);
+      }, idx * 140);
+    });
+  };
+
   return (
     <aside
       className={`transfer-panel ${collapsed ? 'transfer-panel--collapsed' : ''}`}
@@ -160,7 +168,12 @@ export function TransferList({ transfers, onCancel, onClearFinished }: TransferL
                 </div>
 
                 <div className="progress-track">
-                  <div className="progress-fill" style={{ width: `${percent}%` }} />
+                  <div
+                    className={`progress-fill ${
+                      item.status === 'transferring' ? 'progress-fill--shimmer' : ''
+                    }`}
+                    style={{ width: `${percent}%` }}
+                  />
                 </div>
 
                 <div className="transfer-bottom">
@@ -185,6 +198,16 @@ export function TransferList({ transfers, onCancel, onClearFinished }: TransferL
 
                 {item.direction === 'receive' && item.downloadLinks.length > 0 && (
                   <div className="retry-downloads">
+                    {item.downloadLinks.length >= 2 && (
+                      <button
+                        type="button"
+                        className="btn-download-chip btn-download-chip--all"
+                        onClick={() => handleDownloadAll(item)}
+                      >
+                        <Download size={12} />
+                        <span>Tải tất cả ({item.downloadLinks.length})</span>
+                      </button>
+                    )}
                     {item.downloadLinks.map((dl, idx) => (
                       <button
                         key={`${dl.name}-${idx}`}

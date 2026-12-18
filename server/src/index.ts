@@ -55,6 +55,8 @@ if (fs.existsSync(clientDistDir)) {
 }
 
 const server = http.createServer(app);
+server.requestTimeout = 0;
+server.headersTimeout = 60_000;
 attachSignaling(server);
 
 server.listen(PORT, HOST, () => {

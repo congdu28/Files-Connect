@@ -28,3 +28,36 @@ export function generateRoomCode(length = 6): string {
   }
   return result;
 }
+
+/**
+ * Rolling-window throughput estimator (1.2s window) for responsive, smooth speed readouts.
+ */
+export class SpeedTracker {
+  private readonly windowMs: number;
+  private samples: Array<{ time: number; bytes: number }> = [];
+
+  constructor(windowMs = 1200) {
+    this.windowMs = windowMs;
+  }
+
+  push(totalBytes: number, now = performance.now()): number {
+    this.samples.push({ time: now, bytes: totalBytes });
+    const cutoff = now - this.windowMs;
+
+    while (this.samples.length > 2 && this.samples[0].time < cutoff) {
+      this.samples.shift();
+    }
+
+    if (this.samples.length < 2) {
+      return 0;
+    }
+
+    const first = this.samples[0];
+    const last = this.samples[this.samples.length - 1];
+    const dtSec = (last.time - first.time) / 1000;
+    if (dtSec <= 0.02) return 0;
+
+    const dBytes = Math.max(0, last.bytes - first.bytes);
+    return dBytes / dtSec;
+  }
+}

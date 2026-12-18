@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Moon, QrCode, Sun, UploadCloud } from 'lucide-react';
+import { Moon, QrCode, Sun, UploadCloud, Volume2, VolumeX } from 'lucide-react';
 import { IncomingFileModal, IncomingTextModal, SendTextModal } from './components/IncomingModal';
 import { QrPairModal } from './components/QrPairModal';
 import { RadarStage } from './components/RadarStage';
@@ -24,10 +24,18 @@ import {
   getStoredDeviceName,
   saveDeviceName
 } from './utils/device';
+import {
+  isSoundEnabled,
+  playCompleteChime,
+  playIncomingChime,
+  playSendChime,
+  setSoundEnabled
+} from './utils/sound';
 
 type ThemeMode = 'light' | 'dark';
 
 const THEME_STORAGE_KEY = 'files_connect_theme';
+const AUTO_ACCEPT_STORAGE_KEY = 'files_connect_auto_accept';
 
 interface ActiveSessionHandle {
   mode: ActiveTransport;
@@ -53,6 +61,14 @@ function getInitialTheme(): ThemeMode {
   return 'light';
 }
 
+function getInitialAutoAccept(): boolean {
+  try {
+    return localStorage.getItem(AUTO_ACCEPT_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const profile = useMemo(() => detectDeviceProfile(), []);
   const initialRoom = useMemo(() => {
@@ -62,6 +78,8 @@ export default function App() {
   }, []);
 
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [soundOn, setSoundOn] = useState<boolean>(isSoundEnabled);
+  const [autoAccept, setAutoAccept] = useState<boolean>(getInitialAutoAccept);
   const [deviceName, setDeviceName] = useState<string>(() => getStoredDeviceName(profile.os));
   const [connected, setConnected] = useState(false);
   const [peers, setPeers] = useState<PeerInfo[]>([]);
@@ -69,7 +87,7 @@ export default function App() {
   const [transportMode, setTransportMode] = useState<TransportMode>('auto');
 
   const [qrOpen, setQrOpen] = useState(false);
-  const [textTargetPeer, setTextTargetPeer] = useState<PeerInfo | null>(null);
+  const [textTargetPeers, setTextTargetPeers] = useState<PeerInfo[]>([]);
   const [textPrefill, setTextPrefill] = useState<string>('');
   const [incomingOffers, setIncomingOffers] = useState<IncomingOffer[]>([]);
   const [incomingText, setIncomingText] = useState<IncomingText | null>(null);
@@ -81,8 +99,15 @@ export default function App() {
   const signalingRef = useRef<SignalingClient | null>(null);
   const sessionsRef = useRef<Map<string, ActiveSessionHandle>>(new Map());
   const peersRef = useRef<PeerInfo[]>([]);
+  const transportModeRef = useRef<TransportMode>(transportMode);
+  const autoAcceptRef = useRef<boolean>(autoAccept);
+  const transfersRef = useRef<TransferItem[]>(transfers);
   const dragDepthRef = useRef(0);
+
   peersRef.current = peers;
+  transportModeRef.current = transportMode;
+  autoAcceptRef.current = autoAccept;
+  transfersRef.current = transfers;
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -92,6 +117,71 @@ export default function App() {
       // ignore storage errors
     }
   }, [theme]);
+
+  useEffect(() => {
+    setSoundEnabled(soundOn);
+  }, [soundOn]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AUTO_ACCEPT_STORAGE_KEY, autoAccept ? 'true' : 'false');
+    } catch {
+      // ignore storage errors
+    }
+  }, [autoAccept]);
+
+  // Screen Wake Lock while any transfer is active so phones don't sleep mid-transfer
+  const hasActiveTransfer = useMemo(
+    () =>
+      transfers.some(
+        (t) => t.status === 'waiting' || t.status === 'connecting' || t.status === 'transferring'
+      ),
+    [transfers]
+  );
+
+  useEffect(() => {
+    if (!hasActiveTransfer) return;
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+    };
+    if (!nav.wakeLock) return;
+
+    let sentinel: { release: () => Promise<void> } | null = null;
+    let active = true;
+
+    nav.wakeLock
+      .request('screen')
+      .then((s) => {
+        if (!active) {
+          void s.release().catch(() => {});
+          return;
+        }
+        sentinel = s;
+      })
+      .catch(() => {
+        // WakeLock not supported or denied
+      });
+
+    return () => {
+      active = false;
+      if (sentinel) {
+        void sentinel.release().catch(() => {});
+      }
+    };
+  }, [hasActiveTransfer]);
+
+  // Revoke any retained blob URLs on unmount
+  useEffect(() => {
+    return () => {
+      for (const item of transfersRef.current) {
+        for (const dl of item.downloadLinks) {
+          if (dl.url.startsWith('blob:')) {
+            URL.revokeObjectURL(dl.url);
+          }
+        }
+      }
+    };
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -140,8 +230,10 @@ export default function App() {
         updateTransfer(transferId, {
           status: 'completed',
           transferredBytes: total,
-          speedBps: 0
+          speedBps: 0,
+          completedAt: Date.now()
         });
+        playCompleteChime();
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Lỗi gửi file';
         if (msg.includes('cancelled')) {
@@ -185,8 +277,10 @@ export default function App() {
         updateTransfer(transferId, {
           status: 'completed',
           transferredBytes: total,
-          speedBps: 0
+          speedBps: 0,
+          completedAt: Date.now()
         });
+        playCompleteChime();
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Lỗi nhận file';
         if (msg.includes('cancelled')) {
@@ -225,12 +319,14 @@ export default function App() {
         updateTransfer(transferId, {
           status: 'completed',
           transferredBytes: total,
-          speedBps: 0
+          speedBps: 0,
+          completedAt: Date.now()
         });
+        playCompleteChime();
         sessionsRef.current.delete(transferId);
       } catch (err) {
         rtc.close();
-        if (err instanceof WebRtcFallbackError && transportMode === 'auto') {
+        if (err instanceof WebRtcFallbackError && transportModeRef.current === 'auto') {
           signaling.send({
             type: 'transport-fallback',
             to: peerId,
@@ -250,7 +346,56 @@ export default function App() {
         sessionsRef.current.delete(transferId);
       }
     },
-    [showToast, startSenderRelay, transportMode, updateTransfer]
+    [showToast, startSenderRelay, updateTransfer]
+  );
+
+  const acceptIncomingOffer = useCallback(
+    (offer: IncomingOffer) => {
+      setIncomingOffers((prev) => prev.filter((o) => o.transferId !== offer.transferId));
+
+      const chosenTransport: ActiveTransport =
+        transportModeRef.current === 'relay' || offer.preferredTransport === 'relay'
+          ? 'relay'
+          : 'webrtc';
+
+      sessionsRef.current.set(offer.transferId, {
+        mode: chosenTransport,
+        meta: offer.files,
+        peerId: offer.from,
+        direction: 'receive'
+      });
+
+      setTransfers((prev) => [
+        {
+          id: offer.transferId,
+          peerId: offer.from,
+          peerName: offer.peerName,
+          direction: 'receive',
+          files: offer.files,
+          totalBytes: offer.totalBytes,
+          transferredBytes: 0,
+          speedBps: 0,
+          currentFileIndex: 0,
+          status: 'connecting',
+          transport: chosenTransport,
+          downloadLinks: [],
+          createdAt: Date.now()
+        },
+        ...prev
+      ]);
+
+      signalingRef.current?.send({
+        type: 'transfer-accept',
+        to: offer.from,
+        transferId: offer.transferId,
+        transport: chosenTransport
+      });
+
+      if (chosenTransport === 'relay') {
+        void startReceiverRelay(offer.transferId, offer.files);
+      }
+    },
+    [startReceiverRelay]
   );
 
   useEffect(() => {
@@ -295,17 +440,23 @@ export default function App() {
         case 'transfer-offer': {
           const sender = peersRef.current.find((p) => p.id === msg.from);
           const totalBytes = msg.files.reduce((sum, f) => sum + f.size, 0);
-          setIncomingOffers((prev) => [
-            ...prev,
-            {
-              transferId: msg.transferId,
-              from: msg.from,
-              peerName: sender?.displayName ?? 'Thiết bị ẩn danh',
-              files: msg.files,
-              totalBytes,
-              preferredTransport: msg.preferredTransport
-            }
-          ]);
+          const offer: IncomingOffer = {
+            transferId: msg.transferId,
+            from: msg.from,
+            peerName: sender?.displayName ?? 'Thiết bị ẩn danh',
+            files: msg.files,
+            totalBytes,
+            preferredTransport: msg.preferredTransport
+          };
+
+          playIncomingChime();
+
+          if (autoAcceptRef.current) {
+            showToast(`Đang tự động nhận ${msg.files.length} tệp từ ${offer.peerName}`);
+            acceptIncomingOffer(offer);
+          } else {
+            setIncomingOffers((prev) => [...prev, offer]);
+          }
           break;
         }
         case 'transfer-accept': {
@@ -379,8 +530,10 @@ export default function App() {
                 updateTransfer(msg.transferId, {
                   status: 'completed',
                   transferredBytes: total,
-                  speedBps: 0
+                  speedBps: 0,
+                  completedAt: Date.now()
                 });
+                playCompleteChime();
                 sessionsRef.current.delete(msg.transferId);
               }
             })
@@ -411,6 +564,7 @@ export default function App() {
         }
         case 'text-offer': {
           const sender = peersRef.current.find((p) => p.id === msg.from);
+          playIncomingChime();
           setIncomingText({
             id: msg.id,
             from: msg.from,
@@ -454,13 +608,10 @@ export default function App() {
     signalingRef.current?.updateProfile({ displayName: clean });
   }, []);
 
-  const handleSendFilesToPeer = useCallback(
+  const sendFilesToSinglePeer = useCallback(
     (peer: PeerInfo, files: File[]) => {
       const signaling = signalingRef.current;
-      if (!signaling || !connected) {
-        showToast('Chưa kết nối tới máy chủ tín hiệu');
-        return;
-      }
+      if (!signaling || !connected) return false;
 
       const transferId = generateId(12);
       const meta: FileMeta[] = files.map((f) => ({
@@ -469,7 +620,8 @@ export default function App() {
         type: f.type || 'application/octet-stream'
       }));
       const totalBytes = meta.reduce((sum, f) => sum + f.size, 0);
-      const initialTransport: ActiveTransport = transportMode === 'relay' ? 'relay' : 'webrtc';
+      const initialTransport: ActiveTransport =
+        transportModeRef.current === 'relay' ? 'relay' : 'webrtc';
 
       sessionsRef.current.set(transferId, {
         mode: initialTransport,
@@ -502,10 +654,36 @@ export default function App() {
         to: peer.id,
         transferId,
         files: meta,
-        preferredTransport: transportMode
+        preferredTransport: transportModeRef.current
       });
+      return true;
     },
-    [connected, showToast, transportMode]
+    [connected]
+  );
+
+  const handleSendFilesToPeers = useCallback(
+    (targetPeers: PeerInfo[], files: File[]) => {
+      if (!connected) {
+        showToast('Chưa kết nối tới máy chủ tín hiệu');
+        return;
+      }
+      if (targetPeers.length === 0 || files.length === 0) return;
+
+      let sentAny = false;
+      for (const peer of targetPeers) {
+        if (sendFilesToSinglePeer(peer, files)) {
+          sentAny = true;
+        }
+      }
+
+      if (sentAny) {
+        playSendChime();
+        if (targetPeers.length > 1) {
+          showToast(`Đang gửi tới ${targetPeers.length} thiết bị`);
+        }
+      }
+    },
+    [connected, sendFilesToSinglePeer, showToast]
   );
 
   // Global window drag-and-drop
@@ -542,9 +720,9 @@ export default function App() {
       e.preventDefault();
 
       if (peersRef.current.length === 1) {
-        handleSendFilesToPeer(peersRef.current[0], dropped);
+        handleSendFilesToPeers([peersRef.current[0]], dropped);
       } else {
-        setStagedFiles(dropped);
+        setStagedFiles((prev) => [...prev, ...dropped]);
         showToast(
           peersRef.current.length > 1
             ? 'Đã chọn tệp — chạm vào thiết bị nhận'
@@ -564,7 +742,7 @@ export default function App() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [handleSendFilesToPeer, showToast]);
+  }, [handleSendFilesToPeers, showToast]);
 
   // Global paste (Ctrl+V / Cmd+V for screenshots/files or quick text)
   useEffect(() => {
@@ -583,9 +761,9 @@ export default function App() {
       if (pastedFiles.length > 0) {
         e.preventDefault();
         if (peersRef.current.length === 1) {
-          handleSendFilesToPeer(peersRef.current[0], pastedFiles);
+          handleSendFilesToPeers([peersRef.current[0]], pastedFiles);
         } else {
-          setStagedFiles(pastedFiles);
+          setStagedFiles((prev) => [...prev, ...pastedFiles]);
           showToast('Đã dán tệp — chạm vào thiết bị để gửi');
         }
         return;
@@ -595,57 +773,13 @@ export default function App() {
       if (pastedText && peersRef.current.length === 1) {
         e.preventDefault();
         setTextPrefill(pastedText);
-        setTextTargetPeer(peersRef.current[0]);
+        setTextTargetPeers([peersRef.current[0]]);
       }
     };
 
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [handleSendFilesToPeer, showToast]);
-
-  const handleAcceptOffer = (offer: IncomingOffer) => {
-    setIncomingOffers((prev) => prev.filter((o) => o.transferId !== offer.transferId));
-
-    const chosenTransport: ActiveTransport =
-      transportMode === 'relay' || offer.preferredTransport === 'relay' ? 'relay' : 'webrtc';
-
-    sessionsRef.current.set(offer.transferId, {
-      mode: chosenTransport,
-      meta: offer.files,
-      peerId: offer.from,
-      direction: 'receive'
-    });
-
-    setTransfers((prev) => [
-      {
-        id: offer.transferId,
-        peerId: offer.from,
-        peerName: offer.peerName,
-        direction: 'receive',
-        files: offer.files,
-        totalBytes: offer.totalBytes,
-        transferredBytes: 0,
-        speedBps: 0,
-        currentFileIndex: 0,
-        status: 'connecting',
-        transport: chosenTransport,
-        downloadLinks: [],
-        createdAt: Date.now()
-      },
-      ...prev
-    ]);
-
-    signalingRef.current?.send({
-      type: 'transfer-accept',
-      to: offer.from,
-      transferId: offer.transferId,
-      transport: chosenTransport
-    });
-
-    if (chosenTransport === 'relay') {
-      void startReceiverRelay(offer.transferId, offer.files);
-    }
-  };
+  }, [handleSendFilesToPeers, showToast]);
 
   const handleRejectOffer = (offer: IncomingOffer) => {
     setIncomingOffers((prev) => prev.filter((o) => o.transferId !== offer.transferId));
@@ -672,24 +806,49 @@ export default function App() {
   };
 
   const handleClearFinished = () => {
-    setTransfers((prev) =>
-      prev.filter(
-        (t) =>
-          t.status === 'waiting' || t.status === 'connecting' || t.status === 'transferring'
-      )
-    );
+    setTransfers((prev) => {
+      const keep: TransferItem[] = [];
+      for (const item of prev) {
+        const isActive =
+          item.status === 'waiting' ||
+          item.status === 'connecting' ||
+          item.status === 'transferring';
+        if (isActive) {
+          keep.push(item);
+        } else {
+          for (const dl of item.downloadLinks) {
+            if (dl.url.startsWith('blob:')) {
+              URL.revokeObjectURL(dl.url);
+            }
+          }
+        }
+      }
+      return keep;
+    });
   };
 
-  const handleSendText = (peer: PeerInfo, text: string) => {
-    const id = generateId(8);
-    const sent = signalingRef.current?.send({
-      type: 'text-offer',
-      to: peer.id,
-      id,
-      text
-    });
-    if (sent) {
-      showToast(`Đã gửi tới ${peer.displayName}`);
+  const handleSendTextToPeers = (targetPeers: PeerInfo[], text: string) => {
+    let sentCount = 0;
+    for (const peer of targetPeers) {
+      const id = generateId(8);
+      if (
+        signalingRef.current?.send({
+          type: 'text-offer',
+          to: peer.id,
+          id,
+          text
+        })
+      ) {
+        sentCount += 1;
+      }
+    }
+    if (sentCount > 0) {
+      playSendChime();
+      showToast(
+        sentCount === 1
+          ? `Đã gửi tới ${targetPeers[0].displayName}`
+          : `Đã gửi văn bản tới ${sentCount} thiết bị`
+      );
     }
   };
 
@@ -741,6 +900,16 @@ export default function App() {
             <button
               type="button"
               className="icon-pill-btn"
+              onClick={() => setSoundOn((prev) => !prev)}
+              aria-label={soundOn ? 'Tắt âm thông báo' : 'Bật âm thông báo'}
+              title={soundOn ? 'Đang bật âm' : 'Đang tắt âm'}
+            >
+              {soundOn ? <Volume2 size={16} /> : <VolumeX size={16} />}
+            </button>
+
+            <button
+              type="button"
+              className="icon-pill-btn"
               onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
               aria-label={theme === 'light' ? 'Chuyển sang giao diện tối' : 'Chuyển sang giao diện sáng'}
               title={theme === 'light' ? 'Giao diện tối' : 'Giao diện sáng'}
@@ -772,17 +941,32 @@ export default function App() {
           deviceName={deviceName}
           deviceOs={`${profile.os} • ${profile.browser}`}
           transportMode={transportMode}
+          autoAccept={autoAccept}
           onChangeTransportMode={setTransportMode}
+          onToggleAutoAccept={() => {
+            setAutoAccept((prev) => {
+              const next = !prev;
+              showToast(
+                next
+                  ? 'Đã bật Tự động nhận tệp'
+                  : 'Đã tắt Tự động nhận (hỏi trước khi lưu)'
+              );
+              return next;
+            });
+          }}
           onRenameDevice={handleRenameDevice}
-          onSendFilesToPeer={handleSendFilesToPeer}
-          onStageFiles={(files) => {
-            setStagedFiles(files);
-            showToast(`Đã chọn ${files.length} tệp — chạm vào thiết bị để gửi`);
+          onSendFilesToPeers={handleSendFilesToPeers}
+          onStageFiles={(newFiles) => {
+            setStagedFiles((prev) => [...prev, ...newFiles]);
+            showToast(`Đã thêm ${newFiles.length} tệp — chạm thiết bị để gửi`);
+          }}
+          onRemoveStagedFile={(idx) => {
+            setStagedFiles((prev) => prev.filter((_, i) => i !== idx));
           }}
           onClearStagedFiles={() => setStagedFiles([])}
-          onOpenTextModal={(peer) => {
+          onOpenTextModal={(targetPeers) => {
             setTextPrefill('');
-            setTextTargetPeer(peer);
+            setTextTargetPeers(targetPeers);
           }}
           onOpenQrModal={() => setQrOpen(true)}
         />
@@ -805,7 +989,7 @@ export default function App() {
       <IncomingFileModal
         offer={incomingOffers[0] ?? null}
         queueCount={incomingOffers.length}
-        onAccept={handleAcceptOffer}
+        onAccept={acceptIncomingOffer}
         onReject={handleRejectOffer}
       />
 
@@ -815,13 +999,13 @@ export default function App() {
       />
 
       <SendTextModal
-        peer={textTargetPeer}
+        peers={textTargetPeers}
         initialText={textPrefill}
         onClose={() => {
-          setTextTargetPeer(null);
+          setTextTargetPeers([]);
           setTextPrefill('');
         }}
-        onSend={handleSendText}
+        onSend={handleSendTextToPeers}
       />
 
       {globalDragActive && (

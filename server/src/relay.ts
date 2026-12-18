@@ -21,7 +21,7 @@ interface PendingRelay {
 
 const TRANSFER_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 const FILE_INDEX_RE = /^\d+$/;
-const RENDEZVOUS_TIMEOUT_MS = 30_000;
+const RENDEZVOUS_TIMEOUT_MS = 45_000;
 
 /**
  * Build an RFC 5987 Content-Disposition header so ASCII and UTF-8 (Vietnamese)
@@ -149,6 +149,9 @@ export function createRelayRouter(): Router {
       }
     });
 
+    postReq.socket?.setNoDelay(true);
+    getRes.socket?.setNoDelay(true);
+    getRes.flushHeaders();
     postReq.pipe(getRes);
   }
 

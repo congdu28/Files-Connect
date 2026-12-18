@@ -1,11 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
+  CheckSquare,
+  FileIcon,
   FileUp,
   Laptop,
   MessageSquareText,
   Pencil,
+  Plus,
   QrCode,
+  Send,
+  ShieldCheck,
   Smartphone,
   Tablet,
   X
@@ -23,12 +30,15 @@ interface RadarStageProps {
   deviceName: string;
   deviceOs: string;
   transportMode: TransportMode;
+  autoAccept: boolean;
   onChangeTransportMode: (mode: TransportMode) => void;
+  onToggleAutoAccept: () => void;
   onRenameDevice: (nextName: string) => void;
-  onSendFilesToPeer: (peer: PeerInfo, files: File[]) => void;
+  onSendFilesToPeers: (targetPeers: PeerInfo[], files: File[]) => void;
   onStageFiles: (files: File[]) => void;
+  onRemoveStagedFile: (index: number) => void;
   onClearStagedFiles: () => void;
-  onOpenTextModal: (peer: PeerInfo) => void;
+  onOpenTextModal: (targetPeers: PeerInfo[]) => void;
   onOpenQrModal: () => void;
 }
 
@@ -51,18 +61,25 @@ export function RadarStage({
   deviceName,
   deviceOs,
   transportMode,
+  autoAccept,
   onChangeTransportMode,
+  onToggleAutoAccept,
   onRenameDevice,
-  onSendFilesToPeer,
+  onSendFilesToPeers,
   onStageFiles,
+  onRemoveStagedFile,
   onClearStagedFiles,
   onOpenTextModal,
   onOpenQrModal
 }: RadarStageProps) {
   const peerFileInputRef = useRef<HTMLInputElement | null>(null);
   const stageFileInputRef = useRef<HTMLInputElement | null>(null);
+  const multiFileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [selectedPeer, setSelectedPeer] = useState<PeerInfo | null>(null);
   const [dragOverPeerId, setDragOverPeerId] = useState<string | null>(null);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [selectedPeerIds, setSelectedPeerIds] = useState<string[]>([]);
 
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(deviceName);
@@ -71,12 +88,65 @@ export function RadarStage({
     setNameDraft(deviceName);
   }, [deviceName]);
 
+  // Prune disconnected peers from selection & exit multi-select if < 2 peers
+  useEffect(() => {
+    const aliveIds = new Set(peers.map((p) => p.id));
+    setSelectedPeerIds((prev) => prev.filter((id) => aliveIds.has(id)));
+    if (peers.length < 2) {
+      setMultiSelectMode(false);
+    }
+  }, [peers]);
+
+  // Generate thumbnail object URLs for image files in staged tray
+  const [thumbUrls, setThumbUrls] = useState<Record<number, string>>({});
+  useEffect(() => {
+    const nextUrls: Record<number, string> = {};
+    const limit = Math.min(stagedFiles.length, 8);
+    for (let i = 0; i < limit; i += 1) {
+      const f = stagedFiles[i];
+      if (f.type.startsWith('image/')) {
+        nextUrls[i] = URL.createObjectURL(f);
+      }
+    }
+    setThumbUrls(nextUrls);
+    return () => {
+      for (const u of Object.values(nextUrls)) {
+        URL.revokeObjectURL(u);
+      }
+    };
+  }, [stagedFiles]);
+
+  const selectedPeersList = useMemo(
+    () => peers.filter((p) => selectedPeerIds.includes(p.id)),
+    [peers, selectedPeerIds]
+  );
+
+  const hasActiveTransfer = useMemo(
+    () =>
+      transfers.some(
+        (t) => t.status === 'waiting' || t.status === 'connecting' || t.status === 'transferring'
+      ),
+    [transfers]
+  );
+
+  const togglePeerSelection = (peerId: string) => {
+    setSelectedPeerIds((prev) =>
+      prev.includes(peerId) ? prev.filter((id) => id !== peerId) : [...prev, peerId]
+    );
+  };
+
   const handlePeerClick = (peer: PeerInfo) => {
+    if (multiSelectMode) {
+      togglePeerSelection(peer.id);
+      return;
+    }
+
     if (stagedFiles.length > 0) {
-      onSendFilesToPeer(peer, stagedFiles);
+      onSendFilesToPeers([peer], stagedFiles);
       onClearStagedFiles();
       return;
     }
+
     setSelectedPeer(peer);
     if (peerFileInputRef.current) {
       peerFileInputRef.current.value = '';
@@ -87,7 +157,7 @@ export function RadarStage({
   const handlePeerFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = event.target.files;
     if (fileList && fileList.length > 0 && selectedPeer) {
-      onSendFilesToPeer(selectedPeer, Array.from(fileList));
+      onSendFilesToPeers([selectedPeer], Array.from(fileList));
     }
   };
 
@@ -96,6 +166,23 @@ export function RadarStage({
     if (fileList && fileList.length > 0) {
       onStageFiles(Array.from(fileList));
     }
+  };
+
+  const handleMultiFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = event.target.files;
+    if (fileList && fileList.length > 0 && selectedPeersList.length > 0) {
+      onSendFilesToPeers(selectedPeersList, Array.from(fileList));
+      setMultiSelectMode(false);
+      setSelectedPeerIds([]);
+    }
+  };
+
+  const handleSendStagedToTargets = (targets: PeerInfo[]) => {
+    if (targets.length === 0 || stagedFiles.length === 0) return;
+    onSendFilesToPeers(targets, stagedFiles);
+    onClearStagedFiles();
+    setMultiSelectMode(false);
+    setSelectedPeerIds([]);
   };
 
   const commitNameEdit = () => {
@@ -121,8 +208,21 @@ export function RadarStage({
         className="hidden-input"
         onChange={handleStageFileChange}
       />
+      <input
+        ref={multiFileInputRef}
+        type="file"
+        multiple
+        className="hidden-input"
+        onChange={handleMultiFileChange}
+      />
+
+      <div className="radar-ambient" aria-hidden="true">
+        <span className="ambient-orb ambient-orb--1" />
+        <span className="ambient-orb ambient-orb--2" />
+      </div>
 
       <div className="radar-rings" aria-hidden="true">
+        {(peers.length === 0 || hasActiveTransfer) && <div className="radar-sweep" />}
         <span className="ring ring-1" />
         <span className="ring ring-2" />
         <span className="ring ring-3" />
@@ -130,7 +230,11 @@ export function RadarStage({
       </div>
 
       <div className="stage-header">
-        <div className="segmented-control stage-segmented-mobile" role="group" aria-label="Chế độ truyền tải">
+        <div
+          className="segmented-control stage-segmented-mobile"
+          role="group"
+          aria-label="Chế độ truyền tải"
+        >
           <button
             type="button"
             className={`segmented-btn ${transportMode === 'auto' ? 'segmented-btn--active' : ''}`}
@@ -154,29 +258,88 @@ export function RadarStage({
         <p className="stage-subtitle">
           {!connected
             ? 'Đang kết nối lại tới máy chủ...'
-            : stagedFiles.length > 0
-              ? 'Chạm vào thiết bị bên dưới để gửi tệp đã chọn'
-              : peers.length > 0
-                ? 'Chạm vào thiết bị hoặc kéo thả tệp vào bất kỳ đâu để gửi'
-                : 'Đang tìm các thiết bị mở Files Connect ở gần bạn...'}
+            : multiSelectMode
+              ? 'Chạm vào các thiết bị muốn gửi cùng lúc'
+              : stagedFiles.length > 0
+                ? 'Chạm vào thiết bị bên dưới để gửi tệp ngay'
+                : peers.length > 0
+                  ? 'Chạm vào thiết bị hoặc kéo thả tệp vào bất kỳ đâu để gửi'
+                  : 'Đang tìm các thiết bị mở Files Connect ở gần bạn...'}
         </p>
 
         {stagedFiles.length > 0 && (
-          <div className="staged-bar">
-            <div className="staged-info">
-              <FileUp size={17} />
-              <span className="tabular-nums">
-                Đã chọn {stagedFiles.length} tệp ({formatBytes(stagedTotalBytes)})
-              </span>
+          <div className="staged-tray">
+            <div className="staged-tray-top">
+              <div className="staged-info">
+                <FileUp size={16} />
+                <span className="tabular-nums">
+                  {stagedFiles.length} tệp sẵn sàng ({formatBytes(stagedTotalBytes)})
+                </span>
+              </div>
+
+              <div className="staged-tray-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    if (stageFileInputRef.current) {
+                      stageFileInputRef.current.value = '';
+                      stageFileInputRef.current.click();
+                    }
+                  }}
+                >
+                  <Plus size={13} />
+                  <span>Thêm</span>
+                </button>
+                {peers.length >= 2 && !multiSelectMode && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => handleSendStagedToTargets(peers)}
+                  >
+                    <Send size={13} />
+                    <span>Gửi tất cả ({peers.length})</span>
+                  </button>
+                )}
+                <button type="button" className="btn btn-ghost btn-sm" onClick={onClearStagedFiles}>
+                  <X size={13} />
+                  <span>Bỏ</span>
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={onClearStagedFiles}
-            >
-              <X size={14} />
-              <span>Bỏ chọn</span>
-            </button>
+
+            <div className="staged-thumbs">
+              {stagedFiles.slice(0, 8).map((file, idx) => (
+                <div key={`${file.name}-${file.size}-${idx}`} className="staged-thumb-item">
+                  {thumbUrls[idx] ? (
+                    <img src={thumbUrls[idx]} alt={file.name} className="staged-thumb-img" />
+                  ) : (
+                    <div className="staged-thumb-icon">
+                      <FileIcon size={16} />
+                    </div>
+                  )}
+                  <div className="staged-thumb-meta">
+                    <span className="staged-thumb-name" title={file.name}>
+                      {file.name}
+                    </span>
+                    <span className="staged-thumb-size tabular-nums">{formatBytes(file.size)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="staged-thumb-remove"
+                    onClick={() => onRemoveStagedFile(idx)}
+                    aria-label={`Bỏ ${file.name}`}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+              {stagedFiles.length > 8 && (
+                <div className="staged-more-chip tabular-nums">
+                  +{stagedFiles.length - 8} tệp khác
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -216,31 +379,42 @@ export function RadarStage({
             <div className="peers-grid">
               {peers.map((peer) => {
                 const isDragOver = dragOverPeerId === peer.id;
+                const isSelected = multiSelectMode && selectedPeerIds.includes(peer.id);
                 const latestTransfer = transfers.find((t) => t.peerId === peer.id);
 
                 let ringProgress = 0;
                 let nodeStateClass = '';
                 let liveLabel: string | null = null;
                 let liveToneClass = '';
+                let isPulsing = false;
+                let isCompleted = false;
+                let speedDirection: 'send' | 'receive' | null = null;
+                let speedText = '';
 
                 if (latestTransfer) {
                   if (latestTransfer.status === 'waiting') {
                     ringProgress = 0.14;
+                    isPulsing = true;
                     liveLabel = 'Đang chờ...';
                   } else if (latestTransfer.status === 'connecting') {
                     ringProgress = 0.22;
+                    isPulsing = true;
                     liveLabel = 'Đang kết nối...';
                   } else if (latestTransfer.status === 'transferring') {
+                    isPulsing = true;
                     ringProgress =
                       latestTransfer.totalBytes > 0
                         ? Math.min(1, latestTransfer.transferredBytes / latestTransfer.totalBytes)
                         : 0.5;
                     const pct = Math.round(ringProgress * 100);
-                    liveLabel = `${pct}% • ${formatSpeed(latestTransfer.speedBps)}`;
+                    liveLabel = `Đang truyền ${pct}%`;
+                    speedDirection = latestTransfer.direction;
+                    speedText = formatSpeed(latestTransfer.speedBps);
                   } else if (latestTransfer.status === 'completed') {
                     ringProgress = 1;
+                    isCompleted = true;
                     nodeStateClass = 'peer-node--completed';
-                    liveLabel = 'Đã xong';
+                    liveLabel = 'Hoàn tất';
                     liveToneClass = 'peer-live-status--ok';
                   } else if (latestTransfer.status === 'error' || latestTransfer.status === 'rejected') {
                     ringProgress = 1;
@@ -251,11 +425,16 @@ export function RadarStage({
                 }
 
                 const dashOffset = RING_CIRCUMFERENCE * (1 - ringProgress);
+                const angle = ringProgress * 2 * Math.PI;
+                const dotX = 42 + RING_RADIUS * Math.cos(angle);
+                const dotY = 42 + RING_RADIUS * Math.sin(angle);
 
                 return (
                   <div
                     key={peer.id}
-                    className={`peer-node ${isDragOver ? 'peer-node--drag' : ''} ${nodeStateClass}`}
+                    className={`peer-node ${isDragOver ? 'peer-node--drag' : ''} ${
+                      isSelected ? 'peer-node--selected' : ''
+                    } ${isPulsing ? 'peer-node--active' : ''} ${nodeStateClass}`}
                     onDragOver={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -272,7 +451,7 @@ export function RadarStage({
                       setDragOverPeerId(null);
                       const dropped = Array.from(e.dataTransfer.files || []);
                       if (dropped.length > 0) {
-                        onSendFilesToPeer(peer, dropped);
+                        onSendFilesToPeers([peer], dropped);
                       }
                     }}
                   >
@@ -280,9 +459,17 @@ export function RadarStage({
                       type="button"
                       className="peer-avatar-btn"
                       onClick={() => handlePeerClick(peer)}
-                      title={stagedFiles.length > 0 ? 'Bấm để gửi các tệp đã chọn' : 'Chọn tệp để gửi'}
+                      title={
+                        multiSelectMode
+                          ? 'Chọn hoặc bỏ chọn thiết bị'
+                          : stagedFiles.length > 0
+                            ? 'Bấm để gửi các tệp đã chọn'
+                            : 'Chọn tệp để gửi'
+                      }
                     >
                       <div className="peer-avatar-wrap">
+                        {isPulsing && <span className="peer-pulse-halo" aria-hidden="true" />}
+
                         <svg className="peer-ring-svg" viewBox="0 0 84 84" aria-hidden="true">
                           <circle className="peer-ring-track" cx="42" cy="42" r={RING_RADIUS} />
                           {ringProgress > 0 && (
@@ -295,10 +482,26 @@ export function RadarStage({
                               strokeDashoffset={dashOffset}
                             />
                           )}
+                          {isPulsing && ringProgress > 0.02 && ringProgress < 0.99 && (
+                            <circle className="peer-ring-dot" cx={dotX} cy={dotY} r="3.6" />
+                          )}
                         </svg>
+
                         <div className="peer-avatar-circle">
                           <DeviceIcon type={peer.deviceType} />
                         </div>
+
+                        {isSelected && (
+                          <span className="peer-select-badge" aria-label="Đã chọn">
+                            <Check size={12} strokeWidth={3} />
+                          </span>
+                        )}
+
+                        {!isSelected && isCompleted && (
+                          <span className="peer-done-badge" aria-label="Hoàn tất">
+                            <Check size={12} strokeWidth={3} />
+                          </span>
+                        )}
                       </div>
 
                       <div className="peer-meta">
@@ -315,22 +518,85 @@ export function RadarStage({
                       </div>
                     </button>
 
-                    <button
-                      type="button"
-                      className="peer-text-pill"
-                      onClick={() => onOpenTextModal(peer)}
-                      title="Gửi văn bản hoặc liên kết nhanh"
-                    >
-                      <MessageSquareText size={13} />
-                      <span>Gửi chữ</span>
-                    </button>
+                    {speedDirection ? (
+                      <span className="peer-speed-pill tabular-nums">
+                        {speedDirection === 'send' ? <ArrowUp size={12} /> : <ArrowDown size={12} />}
+                        <span>{speedText}</span>
+                      </span>
+                    ) : (
+                      !multiSelectMode && (
+                        <button
+                          type="button"
+                          className="peer-text-pill"
+                          onClick={() => onOpenTextModal([peer])}
+                          title="Gửi văn bản hoặc liên kết nhanh"
+                        >
+                          <MessageSquareText size={13} />
+                          <span>Gửi chữ</span>
+                        </button>
+                      )
+                    )}
                   </div>
                 );
               })}
             </div>
 
-            {stagedFiles.length === 0 && (
-              <div className="stage-toolbar">
+            {multiSelectMode && selectedPeersList.length > 0 && (
+              <div className="multi-action-bar">
+                <span className="multi-count tabular-nums">
+                  Đã chọn {selectedPeersList.length} máy
+                </span>
+                <div className="multi-action-btns">
+                  {stagedFiles.length > 0 ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => handleSendStagedToTargets(selectedPeersList)}
+                    >
+                      <Send size={14} />
+                      <span>Gửi ngay ({selectedPeersList.length})</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        if (multiFileInputRef.current) {
+                          multiFileInputRef.current.value = '';
+                          multiFileInputRef.current.click();
+                        }
+                      }}
+                    >
+                      <FileUp size={14} />
+                      <span>Chọn tệp gửi</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => onOpenTextModal(selectedPeersList)}
+                  >
+                    <MessageSquareText size={14} />
+                    <span>Gửi chữ</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      setMultiSelectMode(false);
+                      setSelectedPeerIds([]);
+                    }}
+                  >
+                    <span>Hủy</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="stage-toolbar">
+              {stagedFiles.length === 0 && !multiSelectMode && (
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -344,8 +610,26 @@ export function RadarStage({
                   <FileUp size={15} />
                   <span>Chọn tệp sẵn</span>
                 </button>
-              </div>
-            )}
+              )}
+
+              {peers.length >= 2 && (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${multiSelectMode ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => {
+                    if (multiSelectMode) {
+                      setMultiSelectMode(false);
+                      setSelectedPeerIds([]);
+                    } else {
+                      setMultiSelectMode(true);
+                    }
+                  }}
+                >
+                  <CheckSquare size={15} />
+                  <span>{multiSelectMode ? 'Xong chọn nhiều' : 'Gửi nhiều máy'}</span>
+                </button>
+              )}
+            </div>
           </>
         )}
       </div>
@@ -399,6 +683,17 @@ export function RadarStage({
             </button>
           )}
           <span className="self-os-tag">({deviceOs})</span>
+
+          <button
+            type="button"
+            className={`auto-accept-toggle ${autoAccept ? 'auto-accept-toggle--on' : ''}`}
+            onClick={onToggleAutoAccept}
+            title="Tự động lưu file đến mà không cần bấm Chấp nhận mỗi lần"
+            aria-pressed={autoAccept}
+          >
+            <ShieldCheck size={14} />
+            <span>Tự động nhận</span>
+          </button>
         </div>
       </div>
     </section>

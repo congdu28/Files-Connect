@@ -61,7 +61,9 @@ export function IncomingFileModal({
         <div className="sheet-grabber" aria-hidden="true" />
         <div className="modal-header">
           <div className="modal-title-icon">
-            <Download size={20} />
+            <span className="incoming-icon-badge">
+              <Download size={20} />
+            </span>
             <div>
               <h3>
                 AirDrop • Nhận tệp
@@ -139,7 +141,9 @@ export function IncomingTextModal({ incomingText, onClose }: IncomingTextModalPr
         <div className="sheet-grabber" aria-hidden="true" />
         <div className="modal-header">
           <div className="modal-title-icon">
-            <MessageSquareText size={20} />
+            <span className="incoming-icon-badge">
+              <MessageSquareText size={20} />
+            </span>
             <div>
               <h3>Tin nhắn từ {incomingText.peerName}</h3>
               <p className="modal-sub">Nhận qua kết nối tức thì</p>
@@ -178,14 +182,14 @@ export function IncomingTextModal({ incomingText, onClose }: IncomingTextModalPr
 }
 
 interface SendTextModalProps {
-  peer: PeerInfo | null;
+  peers: PeerInfo[];
   initialText?: string;
   onClose: () => void;
-  onSend: (peer: PeerInfo, text: string) => void;
+  onSend: (peers: PeerInfo[], text: string) => void;
 }
 
 export function SendTextModal({
-  peer,
+  peers,
   initialText = '',
   onClose,
   onSend
@@ -194,22 +198,25 @@ export function SendTextModal({
 
   useEffect(() => {
     setText(initialText);
-  }, [peer, initialText]);
+  }, [peers, initialText]);
 
   useEffect(() => {
-    if (!peer) return;
+    if (peers.length === 0) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [peer, onClose]);
+  }, [peers, onClose]);
 
-  if (!peer) return null;
+  if (peers.length === 0) return null;
+
+  const targetTitle =
+    peers.length === 1 ? peers[0].displayName : `${peers.length} thiết bị đã chọn`;
 
   const submitText = () => {
     if (!text.trim()) return;
-    onSend(peer, text.trim());
+    onSend(peers, text.trim());
     setText('');
     onClose();
   };
@@ -225,9 +232,11 @@ export function SendTextModal({
         <div className="sheet-grabber" aria-hidden="true" />
         <div className="modal-header">
           <div className="modal-title-icon">
-            <MessageSquareText size={20} />
+            <span className="incoming-icon-badge">
+              <MessageSquareText size={20} />
+            </span>
             <div>
-              <h3>Gửi tới {peer.displayName}</h3>
+              <h3>Gửi tới {targetTitle}</h3>
               <p className="modal-sub">Nhấn Ctrl/⌘ + Enter để gửi nhanh</p>
             </div>
           </div>

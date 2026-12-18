@@ -1,4 +1,5 @@
 import type { DeviceType, ServerSignalMessage } from '../types';
+import { generateId } from '../utils/device';
 
 export interface HelloProfile {
   displayName: string;
@@ -11,17 +12,56 @@ export interface HelloProfile {
 type SignalListener = (msg: ServerSignalMessage) => void;
 type StatusListener = (connected: boolean) => void;
 
+const CLIENT_ID_SESSION_KEY = 'files_connect_client_id';
+const HEARTBEAT_INTERVAL_MS = 15_000;
+
+function getOrCreateClientId(): string {
+  try {
+    const existing = sessionStorage.getItem(CLIENT_ID_SESSION_KEY);
+    if (existing && existing.trim()) return existing.trim();
+    const created = generateId(12);
+    sessionStorage.setItem(CLIENT_ID_SESSION_KEY, created);
+    return created;
+  } catch {
+    return generateId(12);
+  }
+}
+
 export class SignalingClient {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
-  private backoffMs = 800;
+  private heartbeatTimer: number | null = null;
+  private pongTimeoutTimer: number | null = null;
+  private backoffMs = 500;
   private disposed = false;
   private profile: HelloProfile;
+  private readonly clientId: string;
   private messageListeners = new Set<SignalListener>();
   private statusListeners = new Set<StatusListener>();
+  private readonly handleVisibilityOrOnline: () => void;
 
   constructor(initialProfile: HelloProfile) {
     this.profile = initialProfile;
+    this.clientId = getOrCreateClientId();
+
+    this.handleVisibilityOrOnline = () => {
+      if (this.disposed) return;
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+
+      if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+        if (this.reconnectTimer !== null) {
+          window.clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = null;
+        }
+        this.backoffMs = 400;
+        this.connect();
+      } else if (this.ws.readyState === WebSocket.OPEN) {
+        this.sendPing(3000);
+      }
+    };
+
+    document.addEventListener('visibilitychange', this.handleVisibilityOrOnline);
+    window.addEventListener('online', this.handleVisibilityOrOnline);
   }
 
   connect(): void {
@@ -36,17 +76,23 @@ export class SignalingClient {
     this.ws = ws;
 
     ws.addEventListener('open', () => {
-      this.backoffMs = 800;
+      this.backoffMs = 500;
       this.emitStatus(true);
       this.send({
         type: 'hello',
+        clientId: this.clientId,
         ...this.profile
       });
+      this.startHeartbeat();
     });
 
     ws.addEventListener('message', (event) => {
       try {
         const msg = JSON.parse(String(event.data)) as ServerSignalMessage;
+        if (msg.type === 'pong') {
+          this.clearPongTimeout();
+          return;
+        }
         for (const listener of this.messageListeners) {
           listener(msg);
         }
@@ -56,6 +102,7 @@ export class SignalingClient {
     });
 
     ws.addEventListener('close', () => {
+      this.stopHeartbeat();
       this.ws = null;
       this.emitStatus(false);
       this.scheduleReconnect();
@@ -66,10 +113,49 @@ export class SignalingClient {
     });
   }
 
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = window.setInterval(() => {
+      this.sendPing(3500);
+    }, HEARTBEAT_INTERVAL_MS);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer !== null) {
+      window.clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    this.clearPongTimeout();
+  }
+
+  private clearPongTimeout(): void {
+    if (this.pongTimeoutTimer !== null) {
+      window.clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = null;
+    }
+  }
+
+  private sendPing(deadlineMs: number): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.pongTimeoutTimer !== null) return;
+
+    this.send({ type: 'ping' });
+    this.pongTimeoutTimer = window.setTimeout(() => {
+      this.pongTimeoutTimer = null;
+      if (this.ws) {
+        try {
+          this.ws.close();
+        } catch {
+          // ignore
+        }
+      }
+    }, deadlineMs);
+  }
+
   private scheduleReconnect(): void {
     if (this.disposed || this.reconnectTimer !== null) return;
     const delay = this.backoffMs;
-    this.backoffMs = Math.min(this.backoffMs * 1.6, 8000);
+    this.backoffMs = Math.min(this.backoffMs * 1.5, 6000);
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
@@ -124,6 +210,9 @@ export class SignalingClient {
 
   dispose(): void {
     this.disposed = true;
+    this.stopHeartbeat();
+    document.removeEventListener('visibilitychange', this.handleVisibilityOrOnline);
+    window.removeEventListener('online', this.handleVisibilityOrOnline);
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

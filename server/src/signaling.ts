@@ -16,6 +16,7 @@ export interface PublicPeerInfo {
 interface ConnectedPeer extends PublicPeerInfo {
   ws: WebSocket;
   ip: string;
+  clientId: string | null;
   defaultGroup: string;
   customRoom: string | null;
   alive: boolean;
@@ -134,6 +135,7 @@ export function attachSignaling(server: http.Server): WebSocketServer {
       id: crypto.randomUUID(),
       ws,
       ip,
+      clientId: null,
       defaultGroup,
       customRoom: null,
       displayName: 'Device',
@@ -161,10 +163,35 @@ export function attachSignaling(server: http.Server): WebSocketServer {
       const type = msg.type;
       if (typeof type !== 'string') return;
 
+      if (type === 'ping') {
+        peer.alive = true;
+        safeSend(ws, { type: 'pong', ts: Date.now() });
+        return;
+      }
+
       if (type === 'hello') {
         const wasIntroduced = peer.introduced;
         const previousRoom = getActiveRoom(peer);
+        const incomingClientId =
+          typeof msg.clientId === 'string' && msg.clientId.trim()
+            ? msg.clientId.trim().slice(0, 64)
+            : null;
 
+        if (incomingClientId) {
+          for (const existing of Array.from(peers.values())) {
+            if (existing.id !== peer.id && existing.clientId === incomingClientId) {
+              leaveCurrentRoom(existing);
+              peers.delete(existing.id);
+              try {
+                existing.ws.terminate();
+              } catch {
+                // ignore
+              }
+            }
+          }
+        }
+
+        peer.clientId = incomingClientId;
         peer.displayName = sanitizeString(msg.displayName, 'Thiết bị mới', 40);
         peer.deviceType = sanitizeDeviceType(msg.deviceType);
         peer.os = sanitizeString(msg.os, 'Unknown', 32);

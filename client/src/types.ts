@@ -50,6 +50,7 @@ export interface TransferItem {
   errorMessage?: string;
   downloadLinks: DownloadedFileLink[];
   createdAt: number;
+  completedAt?: number;
 }
 
 export interface IncomingOffer {
@@ -141,4 +142,5 @@ export type ServerSignalMessage =
     }
   | { type: 'text-offer'; from: string; id: string; text: string }
   | { type: 'text-ack'; from: string; id: string }
+  | { type: 'pong'; ts: number }
   | { type: 'error'; message: string };

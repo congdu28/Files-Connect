@@ -1,10 +1,11 @@
 import type { DownloadedFileLink, FileMeta } from '../types';
+import { SpeedTracker } from '../utils/format';
 import type { SignalingClient } from './signalingClient';
 
 const CHUNK_SIZE = 64 * 1024;
-const HIGH_WATER_MARK = 1024 * 1024;
-const LOW_WATER_MARK = 256 * 1024;
-const ICE_CONNECT_TIMEOUT_MS = 4500;
+const HIGH_WATER_MARK = 4 * 1024 * 1024;
+const LOW_WATER_MARK = 1024 * 1024;
+const ICE_CONNECT_TIMEOUT_MS = 3200;
 
 export interface TransferProgress {
   transferredBytes: number;
@@ -47,7 +48,11 @@ export class WebRtcTransferSession {
     this.signaling = signaling;
 
     this.pc = new RTCPeerConnection({
-      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun.cloudflare.com:3478' }
+      ]
     });
 
     this.pc.onicecandidate = (event) => {
@@ -148,18 +153,18 @@ export class WebRtcTransferSession {
       throw new Error('Transfer cancelled');
     }
 
-    const startTime = performance.now();
+    const speedTracker = new SpeedTracker();
     let totalSent = 0;
     let lastEmit = 0;
 
     const emitProgress = (fileIndex: number, force = false) => {
       const now = performance.now();
-      if (!force && now - lastEmit < 100) return;
+      const speedBps = speedTracker.push(totalSent, now);
+      if (!force && now - lastEmit < 90) return;
       lastEmit = now;
-      const elapsedSec = Math.max((now - startTime) / 1000, 0.05);
       onProgress({
         transferredBytes: totalSent,
-        speedBps: totalSent / elapsedSec,
+        speedBps,
         currentFileIndex: fileIndex
       });
     };
@@ -216,17 +221,29 @@ export class WebRtcTransferSession {
       );
 
       let offset = 0;
-      while (offset < file.size) {
+      let nextChunkPromise: Promise<ArrayBuffer> | null =
+        file.size > 0 ? file.slice(0, CHUNK_SIZE).arrayBuffer() : null;
+
+      while (offset < file.size && nextChunkPromise) {
         if (this.cancelled || dc.readyState !== 'open') {
           throw new Error('Transfer cancelled');
         }
+        const buf = await nextChunkPromise;
+        const nextOffset = offset + buf.byteLength;
+        nextChunkPromise =
+          nextOffset < file.size
+            ? file.slice(nextOffset, nextOffset + CHUNK_SIZE).arrayBuffer()
+            : null;
+
         if (dc.bufferedAmount > HIGH_WATER_MARK) {
           await waitForBufferDrain();
         }
-        const slice = file.slice(offset, offset + CHUNK_SIZE);
-        const buf = await slice.arrayBuffer();
+        if (this.cancelled || dc.readyState !== 'open') {
+          throw new Error('Transfer cancelled');
+        }
+
         dc.send(buf);
-        offset += buf.byteLength;
+        offset = nextOffset;
         totalSent += buf.byteLength;
         emitProgress(i);
       }
@@ -251,17 +268,17 @@ export class WebRtcTransferSession {
       let chunks: BlobPart[] = [];
       let totalReceived = 0;
       let lastEmit = 0;
-      const startTime = performance.now();
+      const speedTracker = new SpeedTracker();
       let completedCleanly = false;
 
       const emitProgress = (fileIndex: number, force = false) => {
         const now = performance.now();
-        if (!force && now - lastEmit < 100) return;
+        const speedBps = speedTracker.push(totalReceived, now);
+        if (!force && now - lastEmit < 90) return;
         lastEmit = now;
-        const elapsedSec = Math.max((now - startTime) / 1000, 0.05);
         onProgress({
           transferredBytes: totalReceived,
-          speedBps: totalReceived / elapsedSec,
+          speedBps,
           currentFileIndex: fileIndex
         });
       };
