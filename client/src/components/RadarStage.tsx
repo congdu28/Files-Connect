@@ -102,18 +102,7 @@ export function RadarStage({
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(deviceName);
   const [copiedRoomCode, setCopiedRoomCode] = useState(false);
-  const [confirmingLeaveRoom, setConfirmingLeaveRoom] = useState(false);
   const copiedRoomTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (!isCustomRoom) {
-      setConfirmingLeaveRoom(false);
-      return;
-    }
-    if (!confirmingLeaveRoom) return;
-    const timer = window.setTimeout(() => setConfirmingLeaveRoom(false), 4500);
-    return () => window.clearTimeout(timer);
-  }, [isCustomRoom, confirmingLeaveRoom]);
 
   useEffect(() => {
     return () => {
@@ -346,38 +335,15 @@ export function RadarStage({
                 {copiedRoomCode && <span className="room-copied-tag">Đã chép</span>}
               </button>
             </div>
-            {confirmingLeaveRoom ? (
-              <div className="room-banner-confirm" role="group" aria-label="Xác nhận rời phòng">
-                <span className="room-banner-confirm-label">Rời phòng?</span>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-xs"
-                  onClick={() => setConfirmingLeaveRoom(false)}
-                >
-                  Không
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-danger-solid btn-xs"
-                  onClick={() => {
-                    setConfirmingLeaveRoom(false);
-                    onLeaveRoom();
-                  }}
-                >
-                  Xác nhận
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="room-leave-btn"
-                onClick={() => setConfirmingLeaveRoom(true)}
-                title="Rời khỏi phòng hiện tại và quay về mạng Wi-Fi chung"
-              >
-                <LogOut size={14} />
-                <span>Rời phòng</span>
-              </button>
-            )}
+            <button
+              type="button"
+              className="room-leave-btn"
+              onClick={onLeaveRoom}
+              title="Rời khỏi phòng hiện tại và quay về mạng Wi-Fi chung"
+            >
+              <LogOut size={14} />
+              <span>Rời</span>
+            </button>
           </div>
         ) : (
           <span className="room-pill">

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Hash, Moon, QrCode, Sun, UploadCloud, Volume2, VolumeX } from 'lucide-react';
+import { ConfirmLeaveRoomModal } from './components/ConfirmLeaveRoomModal';
 import { IncomingFileModal, IncomingTextModal, SendTextModal } from './components/IncomingModal';
 import { QrPairModal } from './components/QrPairModal';
 import { RadarStage } from './components/RadarStage';
@@ -130,6 +131,7 @@ export default function App() {
 
   const [qrOpen, setQrOpen] = useState(false);
   const [roomOpen, setRoomOpen] = useState(false);
+  const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [textTargetPeers, setTextTargetPeers] = useState<PeerInfo[]>([]);
   const [textPrefill, setTextPrefill] = useState<string>('');
   const [incomingOffers, setIncomingOffers] = useState<IncomingOffer[]>([]);
@@ -1291,6 +1293,17 @@ export default function App() {
     showToast('Đã rời phòng • Quay về mạng Wi-Fi chung');
   };
 
+  const handleRequestLeaveRoom = () => {
+    if (!customRoom) return;
+    setLeaveConfirmOpen(true);
+  };
+
+  const handleConfirmLeaveRoom = () => {
+    setLeaveConfirmOpen(false);
+    setRoomOpen(false);
+    handleLeaveRoom();
+  };
+
   const handleManualRescan = useCallback(() => {
     setIsScanning(true);
     manualScanPendingRef.current = true;
@@ -1452,7 +1465,7 @@ export default function App() {
             setQrOpen(false);
             setRoomOpen(true);
           }}
-          onLeaveRoom={handleLeaveRoom}
+          onLeaveRoom={handleRequestLeaveRoom}
         />
 
         <footer className="app-footer" aria-label="Thông tin phiên bản và tác giả">
@@ -1527,13 +1540,21 @@ export default function App() {
       <RoomPairModal
         open={roomOpen}
         customRoom={customRoom}
+        disableEscape={leaveConfirmOpen}
         onClose={() => setRoomOpen(false)}
         onJoinRoom={handleJoinRoom}
-        onLeaveRoom={handleLeaveRoom}
+        onLeaveRoom={handleRequestLeaveRoom}
         onOpenQr={() => {
           setRoomOpen(false);
           setQrOpen(true);
         }}
+      />
+
+      <ConfirmLeaveRoomModal
+        open={leaveConfirmOpen && Boolean(customRoom)}
+        roomName={customRoom ?? ''}
+        onCancel={() => setLeaveConfirmOpen(false)}
+        onConfirm={handleConfirmLeaveRoom}
       />
 
       <IncomingFileModal

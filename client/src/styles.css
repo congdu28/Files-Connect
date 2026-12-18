@@ -788,6 +788,9 @@ textarea {
 .room-banner-info {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 8px;
 }
 
@@ -839,6 +842,7 @@ textarea {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
   padding: 4px 11px;
   border-radius: 999px;
   border: 1px solid rgba(47, 184, 88, 0.34);
@@ -849,6 +853,10 @@ textarea {
   letter-spacing: 0.06em;
   cursor: pointer;
   transition: transform 0.16s var(--spring), background-color 0.16s ease;
+}
+
+.room-banner-code-btn strong {
+  overflow-wrap: anywhere;
 }
 
 .room-banner-code-btn:hover {
@@ -869,6 +877,8 @@ textarea {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   gap: 6px;
   padding: 6px 13px;
   min-height: 34px;
@@ -890,24 +900,6 @@ textarea {
 
 .room-leave-btn:active {
   transform: scale(0.95);
-}
-
-.room-banner-confirm {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 4px 2px 8px;
-  border-radius: var(--radius-full);
-  background: var(--bg-elevated);
-  border: 1px solid rgba(255, 59, 48, 0.28);
-  animation: fadeSlideUp 0.16s var(--ease-out) both;
-}
-
-.room-banner-confirm-label {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--danger);
-  white-space: nowrap;
 }
 
 .stage-subtitle {
@@ -2242,6 +2234,83 @@ textarea {
   width: min(460px, 100%);
 }
 
+.modal-backdrop--confirm {
+  z-index: 60;
+}
+
+.modal-card--compact {
+  width: min(360px, 100%);
+  padding: 24px 22px 20px;
+  border-radius: 24px;
+}
+
+.confirm-modal-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.confirm-modal-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  background: var(--err-soft);
+  color: var(--err);
+  border: 1px solid rgba(255, 59, 48, 0.22);
+  box-shadow: 0 8px 20px rgba(255, 59, 48, 0.14);
+}
+
+.confirm-modal-title {
+  margin: 2px 0 0;
+  font-size: 1.08rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.confirm-modal-desc {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  max-width: 280px;
+}
+
+.confirm-room-chip {
+  display: inline-block;
+  padding: 1px 8px;
+  margin: 0 2px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 0.82rem;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+}
+
+.confirm-modal-actions {
+  margin-top: 20px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  width: 100%;
+}
+
+.confirm-modal-actions .btn {
+  width: 100%;
+  min-height: 42px;
+  font-weight: 600;
+}
+
+.confirm-modal-actions .btn-danger-solid {
+  box-shadow: 0 6px 18px rgba(255, 59, 48, 0.24);
+}
+
 .sheet-grabber {
   display: none;
 }
@@ -2554,18 +2623,6 @@ textarea {
 
 .room-actions-inline .btn svg {
   flex-shrink: 0;
-}
-
-.room-leave-confirm {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 8px;
-  border-radius: var(--radius-md);
-  background: rgba(255, 59, 48, 0.08);
-  border: 1px solid rgba(255, 59, 48, 0.24);
-  animation: fadeSlideUp 0.16s var(--ease-out) both;
 }
 
 .join-room-form {
@@ -2941,6 +2998,12 @@ textarea {
     animation: modalScaleIn 0.24s var(--spring);
   }
 
+  .modal-backdrop--center .modal-card--compact {
+    width: min(340px, 100%);
+    padding: 22px 18px 18px;
+    border-radius: 22px;
+  }
+
   .modal-backdrop--center .sheet-grabber {
     display: none;
   }
@@ -3064,6 +3127,28 @@ textarea {
     padding: 16px 15px 18px;
   }
 
+  .modal-backdrop--center .modal-card--compact {
+    width: min(320px, 100%);
+    padding: 20px 16px 16px;
+    border-radius: 20px;
+  }
+
+  .confirm-modal-icon {
+    width: 46px;
+    height: 46px;
+    border-radius: 14px;
+  }
+
+  .confirm-modal-actions {
+    margin-top: 16px;
+    gap: 8px;
+  }
+
+  .confirm-modal-actions .btn {
+    min-height: 40px;
+    padding: 8px 12px;
+  }
+
   .join-room-form {
     gap: 6px;
   }
@@ -3085,8 +3170,19 @@ textarea {
 
 @media (max-width: 420px) {
   .room-actions-inline {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
+  }
+
+  .room-actions-inline .btn {
+    padding: 7px 6px;
+    font-size: 0.78rem;
+    gap: 4px;
+  }
+}
+
+@media (max-width: 350px) {
+  .room-actions-inline {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .room-actions-inline .btn-danger-soft {
