@@ -75,9 +75,40 @@ function sanitizeDeviceType(raw: unknown): DeviceType {
   return 'desktop';
 }
 
+const ALLOWED_WS_PATHS = new Set(['/ws', '/api/ws', '/api/index']);
+
+function pickHeaderIp(header: string | string[] | undefined): string | undefined {
+  if (typeof header === 'string') {
+    return header.split(',')[0]?.trim();
+  }
+  if (Array.isArray(header) && header.length > 0) {
+    return header[0]?.split(',')[0]?.trim();
+  }
+  return undefined;
+}
+
 export function attachSignaling(server: http.Server): WebSocketServer {
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({ noServer: true });
   const peers = new Map<string, ConnectedPeer>();
+
+  server.on('upgrade', (req, socket, head) => {
+    let pathname = '/';
+    try {
+      pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
+
+    if (!ALLOWED_WS_PATHS.has(pathname)) {
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
 
   function getRoomPeers(room: string, excludeId?: string): PublicPeerInfo[] {
     const result: PublicPeerInfo[] = [];
@@ -117,17 +148,22 @@ export function attachSignaling(server: http.Server): WebSocketServer {
       peer.ws.ping();
     }
   }, 30_000);
+  heartbeat.unref();
+
+  server.on('close', () => {
+    clearInterval(heartbeat);
+    wss.close();
+  });
 
   wss.on('close', () => {
     clearInterval(heartbeat);
   });
 
   wss.on('connection', (ws, req) => {
-    const forwardedFor = req.headers['x-forwarded-for'];
     const rawIp =
-      typeof forwardedFor === 'string'
-        ? forwardedFor.split(',')[0]
-        : req.socket.remoteAddress;
+      pickHeaderIp(req.headers['x-vercel-forwarded-for']) ??
+      pickHeaderIp(req.headers['x-forwarded-for']) ??
+      req.socket.remoteAddress;
     const ip = normalizeIp(rawIp);
     const defaultGroup = isPrivateOrLoopbackIp(ip) ? 'lan:local' : `net:${ip}`;
 

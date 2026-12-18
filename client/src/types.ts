@@ -82,6 +82,8 @@ export interface ServerInfo {
   serverPort: number;
   lanAddresses: ServerLanAddress[];
   primaryLanIp: string | null;
+  deploymentMode?: 'local' | 'vercel';
+  maxRelayFileBytes?: number | null;
 }
 
 export type ServerSignalMessage =

@@ -5,7 +5,27 @@ import type { SignalingClient } from './signalingClient';
 const CHUNK_SIZE = 64 * 1024;
 const HIGH_WATER_MARK = 4 * 1024 * 1024;
 const LOW_WATER_MARK = 1024 * 1024;
-const ICE_CONNECT_TIMEOUT_MS = 3200;
+const DEFAULT_ICE_CONNECT_TIMEOUT_MS = 3200;
+
+function buildIceServers(): RTCIceServer[] {
+  const servers: RTCIceServer[] = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' }
+  ];
+
+  const turnUrl = import.meta.env.VITE_TURN_URL;
+  if (turnUrl) {
+    servers.push({
+      urls: turnUrl,
+      username: import.meta.env.VITE_TURN_USERNAME || undefined,
+      credential: import.meta.env.VITE_TURN_CREDENTIAL || undefined
+    });
+  }
+
+  return servers;
+}
 
 export interface TransferProgress {
   transferredBytes: number;
@@ -41,18 +61,21 @@ export class WebRtcTransferSession {
   private readonly transferId: string;
   private readonly peerId: string;
   private readonly signaling: SignalingClient;
+  private readonly connectTimeoutMs: number;
 
-  constructor(transferId: string, peerId: string, signaling: SignalingClient) {
+  constructor(
+    transferId: string,
+    peerId: string,
+    signaling: SignalingClient,
+    connectTimeoutMs = DEFAULT_ICE_CONNECT_TIMEOUT_MS
+  ) {
     this.transferId = transferId;
     this.peerId = peerId;
     this.signaling = signaling;
+    this.connectTimeoutMs = connectTimeoutMs;
 
     this.pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun.cloudflare.com:3478' }
-      ]
+      iceServers: buildIceServers()
     });
 
     this.pc.onicecandidate = (event) => {
@@ -110,7 +133,7 @@ export class WebRtcTransferSession {
     const openPromise = new Promise<void>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         reject(new WebRtcFallbackError('WebRTC connection timed out'));
-      }, ICE_CONNECT_TIMEOUT_MS);
+      }, this.connectTimeoutMs);
 
       const cleanup = () => window.clearTimeout(timer);
 
@@ -287,7 +310,7 @@ export class WebRtcTransferSession {
         if (!this.dc) {
           reject(new WebRtcFallbackError('WebRTC incoming channel timed out'));
         }
-      }, ICE_CONNECT_TIMEOUT_MS + 1500);
+      }, this.connectTimeoutMs + 1500);
 
       this.pc.ondatachannel = (event) => {
         window.clearTimeout(timeout);

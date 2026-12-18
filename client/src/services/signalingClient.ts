@@ -32,6 +32,7 @@ export class SignalingClient {
   private reconnectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
   private pongTimeoutTimer: number | null = null;
+  private disconnectGraceTimer: number | null = null;
   private backoffMs = 500;
   private disposed = false;
   private profile: HelloProfile;
@@ -77,6 +78,7 @@ export class SignalingClient {
 
     ws.addEventListener('open', () => {
       this.backoffMs = 500;
+      this.clearDisconnectGrace();
       this.emitStatus(true);
       this.send({
         type: 'hello',
@@ -104,7 +106,12 @@ export class SignalingClient {
     ws.addEventListener('close', () => {
       this.stopHeartbeat();
       this.ws = null;
-      this.emitStatus(false);
+      if (this.disconnectGraceTimer === null && !this.disposed) {
+        this.disconnectGraceTimer = window.setTimeout(() => {
+          this.disconnectGraceTimer = null;
+          this.emitStatus(false);
+        }, 1500);
+      }
       this.scheduleReconnect();
     });
 
@@ -126,6 +133,13 @@ export class SignalingClient {
       this.heartbeatTimer = null;
     }
     this.clearPongTimeout();
+  }
+
+  private clearDisconnectGrace(): void {
+    if (this.disconnectGraceTimer !== null) {
+      window.clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
+    }
   }
 
   private clearPongTimeout(): void {
@@ -211,6 +225,7 @@ export class SignalingClient {
   dispose(): void {
     this.disposed = true;
     this.stopHeartbeat();
+    this.clearDisconnectGrace();
     document.removeEventListener('visibilitychange', this.handleVisibilityOrOnline);
     window.removeEventListener('online', this.handleVisibilityOrOnline);
     if (this.reconnectTimer !== null) {

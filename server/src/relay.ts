@@ -52,13 +52,18 @@ function parsePositiveInt(raw: string | undefined): number | null {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : null;
 }
 
+export interface RelayRouterOptions {
+  maxFileBytes?: number | null;
+}
+
 /**
  * Creates a zero-buffer HTTP streaming relay router.
  * POST /api/relay/:transferId/:fileIndex pipes directly to GET /api/relay/:transferId/:fileIndex.
  */
-export function createRelayRouter(): Router {
+export function createRelayRouter(options: RelayRouterOptions = {}): Router {
   const router = Router();
   const pending = new Map<string, PendingRelay>();
+  const maxFileBytes = options.maxFileBytes ?? null;
 
   function validateParams(req: Request, res: Response): string | null {
     const transferId = String(req.params.transferId ?? '');
@@ -168,6 +173,13 @@ export function createRelayRouter(): Router {
       size: parsePositiveInt(rawSize),
       type: rawType || 'application/octet-stream'
     };
+
+    if (maxFileBytes !== null && meta.size !== null && meta.size > maxFileBytes) {
+      res.status(413).json({
+        error: 'File exceeds cloud relay limit (4 MB). Please use P2P WebRTC mode.'
+      });
+      return;
+    }
 
     let entry = pending.get(key);
     if (entry && (entry.postReq || entry.paired)) {

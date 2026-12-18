@@ -14,6 +14,7 @@ import type {
   IncomingOffer,
   IncomingText,
   PeerInfo,
+  ServerInfo,
   ServerSignalMessage,
   TransferItem,
   TransportMode
@@ -85,6 +86,8 @@ export default function App() {
   const [peers, setPeers] = useState<PeerInfo[]>([]);
   const [customRoom, setCustomRoom] = useState<string | null>(initialRoom);
   const [transportMode, setTransportMode] = useState<TransportMode>('auto');
+  const [deploymentMode, setDeploymentMode] = useState<'local' | 'vercel'>('local');
+  const [maxRelayFileBytes, setMaxRelayFileBytes] = useState<number | null>(null);
 
   const [qrOpen, setQrOpen] = useState(false);
   const [textTargetPeers, setTextTargetPeers] = useState<PeerInfo[]>([]);
@@ -100,14 +103,32 @@ export default function App() {
   const sessionsRef = useRef<Map<string, ActiveSessionHandle>>(new Map());
   const peersRef = useRef<PeerInfo[]>([]);
   const transportModeRef = useRef<TransportMode>(transportMode);
+  const deploymentModeRef = useRef<'local' | 'vercel'>(deploymentMode);
+  const maxRelayFileBytesRef = useRef<number | null>(maxRelayFileBytes);
   const autoAcceptRef = useRef<boolean>(autoAccept);
   const transfersRef = useRef<TransferItem[]>(transfers);
   const dragDepthRef = useRef(0);
 
   peersRef.current = peers;
   transportModeRef.current = transportMode;
+  deploymentModeRef.current = deploymentMode;
+  maxRelayFileBytesRef.current = maxRelayFileBytes;
   autoAcceptRef.current = autoAccept;
   transfersRef.current = transfers;
+
+  useEffect(() => {
+    fetch('/api/info')
+      .then((res) => res.json() as Promise<ServerInfo>)
+      .then((info) => {
+        if (info.deploymentMode === 'vercel' || info.deploymentMode === 'local') {
+          setDeploymentMode(info.deploymentMode);
+        }
+        setMaxRelayFileBytes(info.maxRelayFileBytes ?? null);
+      })
+      .catch(() => {
+        // ignore startup info fetch error
+      });
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -207,6 +228,21 @@ export default function App() {
       const session = sessionsRef.current.get(transferId);
       if (!session) return;
 
+      const limit = maxRelayFileBytesRef.current;
+      if (deploymentModeRef.current === 'vercel' && limit !== null && files.some((f) => f.size > limit)) {
+        const msg =
+          'Tệp > 4 MB trên Vercel cần kết nối P2P trực tiếp (WebRTC). Hãy thử lại hoặc kiểm tra tường lửa/VPN.';
+        updateTransfer(transferId, { status: 'error', errorMessage: msg });
+        showToast(msg);
+        signalingRef.current?.send({
+          type: 'transfer-cancel',
+          to: session.peerId,
+          transferId
+        });
+        sessionsRef.current.delete(transferId);
+        return;
+      }
+
       const controller = new AbortController();
       session.mode = 'relay';
       session.abortController = controller;
@@ -245,7 +281,7 @@ export default function App() {
         sessionsRef.current.delete(transferId);
       }
     },
-    [updateTransfer]
+    [showToast, updateTransfer]
   );
 
   const startReceiverRelay = useCallback(
@@ -301,7 +337,8 @@ export default function App() {
       const session = sessionsRef.current.get(transferId);
       if (!signaling || !session) return;
 
-      const rtc = new WebRtcTransferSession(transferId, peerId, signaling);
+      const rtcTimeoutMs = deploymentModeRef.current === 'vercel' ? 6500 : 3200;
+      const rtc = new WebRtcTransferSession(transferId, peerId, signaling, rtcTimeoutMs);
       session.mode = 'webrtc';
       session.rtc = rtc;
       updateTransfer(transferId, { status: 'connecting', transport: 'webrtc' });
@@ -505,7 +542,8 @@ export default function App() {
         case 'rtc-offer': {
           const session = sessionsRef.current.get(msg.transferId);
           if (!session || session.direction !== 'receive' || !session.meta) break;
-          const rtc = new WebRtcTransferSession(msg.transferId, msg.from, client);
+          const rtcTimeoutMs = deploymentModeRef.current === 'vercel' ? 6500 : 3200;
+          const rtc = new WebRtcTransferSession(msg.transferId, msg.from, client, rtcTimeoutMs);
           session.rtc = rtc;
           session.mode = 'webrtc';
           updateTransfer(msg.transferId, { status: 'connecting', transport: 'webrtc' });
@@ -884,14 +922,14 @@ export default function App() {
                 className={`segmented-btn ${transportMode === 'auto' ? 'segmented-btn--active' : ''}`}
                 onClick={() => setTransportMode('auto')}
               >
-                Tự động
+                {deploymentMode === 'vercel' ? 'P2P Tự động' : 'Tự động'}
               </button>
               <button
                 type="button"
                 className={`segmented-btn ${transportMode === 'relay' ? 'segmented-btn--active' : ''}`}
                 onClick={() => setTransportMode('relay')}
               >
-                LAN Direct
+                {deploymentMode === 'vercel' ? 'Relay (<4MB)' : 'LAN Direct'}
               </button>
             </div>
           </div>
@@ -941,6 +979,7 @@ export default function App() {
           deviceName={deviceName}
           deviceOs={`${profile.os} • ${profile.browser}`}
           transportMode={transportMode}
+          deploymentMode={deploymentMode}
           autoAccept={autoAccept}
           onChangeTransportMode={setTransportMode}
           onToggleAutoAccept={() => {

@@ -52,3 +52,16 @@ npm.cmd run dev
 4. **Nếu điện thoại không vào được trang web:** Windows Defender Firewall có thể đang chặn kết nối đến Node.js trên mạng Private/Public.
    - Hãy mở Windows Security → Firewall & network protection → **Allow an app through firewall** và cấp phép cho **Node.js JavaScript Runtime** (hoặc mở port TCP `3000` / `5173` trong Windows Firewall).
    - Nếu đang bật VPN / Wi-Fi ở chế độ Public (hoặc router bật *AP Isolation*), hãy chuyển profile Wi-Fi sang **Private** hoặc chọn lại đúng card mạng Wi-Fi/Ethernet trong modal QR.
+
+---
+
+## Deploy lên Vercel (Chạy Online + HTTPS + PWA)
+
+Dự án đã được cấu hình sẵn cho **Vercel Fluid Compute** (hỗ trợ cả WebSocket `/ws` và giao diện tĩnh Vite trong [vercel.json](vercel.json) + [api/index.ts](api/index.ts)):
+
+1. Vào [Vercel Dashboard](https://vercel.com/new) → **Add New Project** → chọn repo GitHub `congdu28/Files-Connect`.
+2. Giữ nguyên cấu hình mặc định (Vercel tự đọc `vercel.json`: build `npm run build`, output `client/dist`) và bấm **Deploy**.
+3. **Lưu ý khi chạy trên Vercel:**
+   - **Truyền file lớn (WebRTC P2P):** Hoạt động trực tiếp giữa các trình duyệt, không giới hạn 4.5 MB của Vercel Function.
+   - **Chế độ Relay (`/api/relay`):** Bị giới hạn **4 MB/tệp** theo chuẩn body của Vercel Function (chạy local trên máy tính bằng `npm start` không có giới hạn này).
+   - **Tùy chọn TURN Server (nếu khác mạng bị chặn NAT/Firewall):** Có thể thêm các biến môi trường `VITE_TURN_URL`, `VITE_TURN_USERNAME`, `VITE_TURN_CREDENTIAL` trong **Project Settings → Environment Variables** trên Vercel rồi Redeploy.

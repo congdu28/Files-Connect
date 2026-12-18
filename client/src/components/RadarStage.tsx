@@ -30,6 +30,7 @@ interface RadarStageProps {
   deviceName: string;
   deviceOs: string;
   transportMode: TransportMode;
+  deploymentMode?: 'local' | 'vercel';
   autoAccept: boolean;
   onChangeTransportMode: (mode: TransportMode) => void;
   onToggleAutoAccept: () => void;
@@ -61,6 +62,7 @@ export function RadarStage({
   deviceName,
   deviceOs,
   transportMode,
+  deploymentMode = 'local',
   autoAccept,
   onChangeTransportMode,
   onToggleAutoAccept,
@@ -240,19 +242,23 @@ export function RadarStage({
             className={`segmented-btn ${transportMode === 'auto' ? 'segmented-btn--active' : ''}`}
             onClick={() => onChangeTransportMode('auto')}
           >
-            Tự động
+            {deploymentMode === 'vercel' ? 'P2P Tự động' : 'Tự động'}
           </button>
           <button
             type="button"
             className={`segmented-btn ${transportMode === 'relay' ? 'segmented-btn--active' : ''}`}
             onClick={() => onChangeTransportMode('relay')}
           >
-            LAN Direct
+            {deploymentMode === 'vercel' ? 'Relay (<4MB)' : 'LAN Direct'}
           </button>
         </div>
 
         <span className={`room-pill ${isCustomRoom ? 'room-pill--custom' : ''}`}>
-          {isCustomRoom ? `Phòng ${activeRoomLabel}` : 'Wi-Fi nội bộ (LAN)'}
+          {isCustomRoom
+            ? `Phòng ${activeRoomLabel}`
+            : deploymentMode === 'vercel'
+              ? 'Cùng mạng Wi-Fi (Online)'
+              : 'Wi-Fi nội bộ (LAN)'}
         </span>
 
         <p className="stage-subtitle">

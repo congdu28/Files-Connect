@@ -64,7 +64,17 @@ export function QrPairModal({
     };
   }, [open, selectedIp]);
 
+  const isVercelCloud = serverInfo?.deploymentMode === 'vercel';
+
   const targetUrl = useMemo(() => {
+    if (isVercelCloud) {
+      const url = new URL(window.location.origin);
+      if (customRoom) {
+        url.searchParams.set('room', customRoom);
+      }
+      return url.toString();
+    }
+
     const protocol = window.location.protocol;
     const currentPort = window.location.port || (serverInfo ? String(serverInfo.port) : '');
     const host =
@@ -80,7 +90,7 @@ export function QrPairModal({
       url.searchParams.set('room', customRoom);
     }
     return url.toString();
-  }, [selectedIp, serverInfo, customRoom]);
+  }, [isVercelCloud, selectedIp, serverInfo, customRoom]);
 
   useEffect(() => {
     if (!open || !targetUrl) return;
@@ -178,9 +188,15 @@ export function QrPairModal({
             <div className="control-block">
               <label className="control-label">
                 <Wifi size={15} />
-                <span>Địa chỉ IP mạng Wi-Fi / LAN</span>
+                <span>
+                  {isVercelCloud ? 'Kết nối trực tuyến (HTTPS)' : 'Địa chỉ IP mạng Wi-Fi / LAN'}
+                </span>
               </label>
-              {loadingInfo && !serverInfo ? (
+              {isVercelCloud ? (
+                <p className="muted-text">
+                  Đang chạy trực tuyến (HTTPS) — quét QR hoặc chia sẻ mã phòng để kết nối mọi thiết bị từ bất kỳ đâu.
+                </p>
+              ) : loadingInfo && !serverInfo ? (
                 <p className="muted-text">Đang dò card mạng...</p>
               ) : serverInfo && serverInfo.lanAddresses.length > 0 ? (
                 <select
