@@ -139,6 +139,7 @@ export function QrPairModal({
     if (cleaned.length >= 4) {
       onJoinRoom(cleaned);
       setRoomInput('');
+      onClose();
     }
   };
 

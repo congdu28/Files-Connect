@@ -896,6 +896,7 @@ export default function App() {
     const url = new URL(window.location.href);
     url.searchParams.set('room', roomCode);
     window.history.replaceState({}, '', url.toString());
+    showToast(`Đã vào phòng ${roomCode}`);
   };
 
   const handleLeaveRoom = () => {
