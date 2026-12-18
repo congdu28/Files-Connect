@@ -6,14 +6,32 @@ import type { SignalingClient } from './signalingClient';
 const MAX_CHUNK_SIZE = 64 * 1024;
 const DEFAULT_CHUNK_SIZE = 64 * 1024;
 const MIN_CHUNK_SIZE = 16 * 1024;
+const READ_SLAB_BYTES = 2 * 1024 * 1024;
 const TOTAL_HIGH_WATER_MARK = 2 * 1024 * 1024;
 const SINGLE_CHANNEL_MAX_HIGH_WATER = 1536 * 1024;
 const MAX_PARALLEL_CHANNELS = 3;
 const LARGE_FILE_PARALLEL_LIMIT_BYTES = 100 * 1024 * 1024;
 const DRAIN_POLL_INTERVAL_MS = 25;
+const PROGRESS_EMIT_INTERVAL_MS = 140;
 const DOWNLOAD_STAGGER_MS = 120;
 const DEFAULT_ICE_CONNECT_TIMEOUT_MS = 3500;
 const BATCH_ACK_TIMEOUT_MS = 15_000;
+
+function toExactArrayBuffer(view: Uint8Array, start: number, end: number): ArrayBuffer {
+  const len = end - start;
+  if (
+    start === 0 &&
+    len === view.byteLength &&
+    view.byteOffset === 0 &&
+    len === view.buffer.byteLength &&
+    view.buffer instanceof ArrayBuffer
+  ) {
+    return view.buffer;
+  }
+  const copy = new ArrayBuffer(len);
+  new Uint8Array(copy).set(view.subarray(start, end));
+  return copy;
+}
 
 function getDefaultIceServers(): RTCIceServer[] {
   const servers: RTCIceServer[] = [
@@ -303,7 +321,7 @@ export class WebRtcTransferSession {
       const now = performance.now();
       const totalSent = sentPerFile.reduce((sum, v) => sum + v, 0);
       const speedBps = speedTracker.push(totalSent, now);
-      if (!force && now - lastEmit < 90) return;
+      if (!force && now - lastEmit < PROGRESS_EMIT_INTERVAL_MS) return;
       lastEmit = now;
       onProgress({
         transferredBytes: totalSent,
@@ -438,28 +456,78 @@ export class WebRtcTransferSession {
           })
         );
 
-        let offset = 0;
-        let activeChunkSize = chunkSize;
-        let nextChunkPromise: Promise<ArrayBuffer> | null =
-          file.size > 0 ? file.slice(0, activeChunkSize).arrayBuffer() : null;
-
-        while (offset < file.size && nextChunkPromise) {
-          if (this.cancelled || dc.readyState !== 'open') {
-            throw new Error('Transfer cancelled');
+        let reader: ReturnType<ReturnType<File['stream']>['getReader']> | null = null;
+        if (file.size > 0 && typeof file.stream === 'function') {
+          try {
+            reader = file.stream().getReader();
+          } catch {
+            reader = null;
           }
-          const buf: ArrayBuffer = await nextChunkPromise;
-          const nextOffset: number = offset + buf.byteLength;
-          activeChunkSize = chunkSize;
-          nextChunkPromise =
-            nextOffset < file.size
-              ? file.slice(nextOffset, nextOffset + activeChunkSize).arrayBuffer()
-              : null;
+        }
 
-          await sendRawBinaryChunk(dc, buf);
+        if (reader) {
+          let offset = 0;
+          try {
+            while (true) {
+              if (this.cancelled || dc.readyState !== 'open') {
+                throw new Error('Transfer cancelled');
+              }
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (!value || value.byteLength === 0) continue;
 
-          offset = nextOffset;
-          sentPerFile[i] = offset;
-          emitProgress(i);
+              let pos = 0;
+              while (pos < value.byteLength) {
+                const sliceSize = chunkSize;
+                const end = Math.min(pos + sliceSize, value.byteLength);
+                const buf = toExactArrayBuffer(value, pos, end);
+                await sendRawBinaryChunk(dc, buf);
+                pos = end;
+                offset += buf.byteLength;
+                sentPerFile[i] = offset;
+                emitProgress(i);
+              }
+            }
+          } catch (err) {
+            await reader.cancel().catch(() => {});
+            throw err;
+          } finally {
+            reader.releaseLock();
+          }
+        } else if (file.size > 0) {
+          let offset = 0;
+          let nextSlabPromise: Promise<ArrayBuffer> | null = file
+            .slice(0, Math.min(file.size, READ_SLAB_BYTES))
+            .arrayBuffer();
+
+          while (offset < file.size && nextSlabPromise) {
+            if (this.cancelled || dc.readyState !== 'open') {
+              throw new Error('Transfer cancelled');
+            }
+            const slab: ArrayBuffer = await nextSlabPromise;
+            const nextSlabOffset: number = offset + slab.byteLength;
+            nextSlabPromise =
+              nextSlabOffset < file.size
+                ? file
+                    .slice(nextSlabOffset, Math.min(file.size, nextSlabOffset + READ_SLAB_BYTES))
+                    .arrayBuffer()
+                : null;
+
+            let subOffset = 0;
+            while (subOffset < slab.byteLength) {
+              const step = chunkSize;
+              const subEnd = Math.min(subOffset + step, slab.byteLength);
+              const buf =
+                subOffset === 0 && subEnd === slab.byteLength
+                  ? slab
+                  : slab.slice(subOffset, subEnd);
+              await sendRawBinaryChunk(dc, buf);
+              subOffset = subEnd;
+              offset += buf.byteLength;
+              sentPerFile[i] = offset;
+              emitProgress(i);
+            }
+          }
         }
 
         dc.send(JSON.stringify({ type: 'file-end', index: i }));
@@ -553,7 +621,7 @@ export class WebRtcTransferSession {
       const emitProgress = (fileIndex: number, force = false) => {
         const now = performance.now();
         const speedBps = speedTracker.push(totalReceived, now);
-        if (!force && now - lastEmit < 90) return;
+        if (!force && now - lastEmit < PROGRESS_EMIT_INTERVAL_MS) return;
         lastEmit = now;
         onProgress({
           transferredBytes: totalReceived,

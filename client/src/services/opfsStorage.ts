@@ -268,7 +268,7 @@ async function tryCreateWorkerOpfsSink(
         if (asyncWriteError) {
           throw new Error(asyncWriteError);
         }
-        const closeRes = await callRpc({ op: 'close' }, 15_000);
+        const closeRes = await callRpc({ op: 'close' }, 30_000);
         if (!closeRes.ok) {
           throw new Error(closeRes.error || 'OPFS flush failed');
         }
