@@ -75,7 +75,7 @@ export function RoomPairModal({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop modal-backdrop--center" onClick={onClose}>
       <div
         className="modal-card"
         role="dialog"

@@ -2793,6 +2793,25 @@ textarea {
     margin: 2px auto 14px;
   }
 
+  .modal-backdrop--center {
+    align-items: center;
+    justify-items: center;
+    padding: max(16px, env(safe-area-inset-top)) 14px max(16px, env(safe-area-inset-bottom));
+  }
+
+  .modal-backdrop--center .modal-card,
+  .modal-backdrop--center .modal-card--qr {
+    width: min(440px, 100%);
+    max-height: min(86dvh, calc(100dvh - 32px));
+    border-radius: 24px;
+    padding: 18px 18px 20px;
+    animation: modalScaleIn 0.24s var(--spring);
+  }
+
+  .modal-backdrop--center .sheet-grabber {
+    display: none;
+  }
+
   /* Prevent iOS Safari input auto-zoom */
   .input-field,
   .textarea-field,
@@ -2896,6 +2915,16 @@ textarea {
   .qr-placeholder {
     width: 192px;
     height: 192px;
+  }
+
+  .modal-backdrop--center {
+    padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+  }
+
+  .modal-backdrop--center .modal-card,
+  .modal-backdrop--center .modal-card--qr {
+    border-radius: 22px;
+    padding: 16px 15px 18px;
   }
 
   .active-room-box {
