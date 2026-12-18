@@ -350,7 +350,9 @@ async function tryCreateWritableOpfsSink(
             opfsFileName: tempFileName
           };
         } catch (err) {
-          await writable.abort?.().catch(() => {});
+          if (writable.abort) {
+            await writable.abort().catch(() => {});
+          }
           await deleteOpfsTempFile(tempFileName);
           throw err;
         }
@@ -360,7 +362,9 @@ async function tryCreateWritableOpfsSink(
         closed = true;
         try {
           await writeChain.catch(() => {});
-          await writable.abort?.().catch(() => {});
+          if (writable.abort) {
+            await writable.abort().catch(() => {});
+          }
         } finally {
           await deleteOpfsTempFile(tempFileName);
         }

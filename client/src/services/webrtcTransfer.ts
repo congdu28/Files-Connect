@@ -699,6 +699,18 @@ export class WebRtcTransferSession {
       let inFlightFinalizations = 0;
       let nextDownloadAt = 0;
       const stripedFiles = new Map<number, StripedReceiveState>();
+      let connectTimer: number | null = null;
+      let onCancelWait: ((err: Error) => void) | null = null;
+
+      const clearConnectTimer = () => {
+        if (connectTimer !== null) {
+          window.clearTimeout(connectTimer);
+          connectTimer = null;
+        }
+        if (onCancelWait && this.cancelActiveWait === onCancelWait) {
+          this.cancelActiveWait = null;
+        }
+      };
 
       const failTransfer = (err: Error) => {
         if (settled) return;
@@ -871,21 +883,17 @@ export class WebRtcTransferSession {
         })();
       };
 
-      const timeout = window.setTimeout(() => {
-        this.cancelActiveWait = null;
+      connectTimer = window.setTimeout(() => {
+        connectTimer = null;
+        if (onCancelWait && this.cancelActiveWait === onCancelWait) {
+          this.cancelActiveWait = null;
+        }
         if (this.dcs.length === 0) {
           failTransfer(new WebRtcFallbackError('WebRTC incoming channel timed out'));
         }
       }, this.connectTimeoutMs + 1500);
 
-      const clearConnectTimer = () => {
-        window.clearTimeout(timeout);
-        if (this.cancelActiveWait === onCancelWait) {
-          this.cancelActiveWait = null;
-        }
-      };
-
-      const onCancelWait = (err: Error) => {
+      onCancelWait = (err: Error) => {
         failTransfer(err);
       };
       this.cancelActiveWait = onCancelWait;

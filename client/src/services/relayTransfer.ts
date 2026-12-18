@@ -244,12 +244,17 @@ export async function receiveFilesViaRelay(
           if (done) break;
           if (value && value.byteLength > 0) {
             const chunkLen = value.byteLength;
-            const exactBuffer: ArrayBuffer =
+            let exactBuffer: ArrayBuffer;
+            if (
               value.byteOffset === 0 &&
               value.byteLength === value.buffer.byteLength &&
               value.buffer instanceof ArrayBuffer
-                ? value.buffer
-                : new Uint8Array(value).slice().buffer;
+            ) {
+              exactBuffer = value.buffer;
+            } else {
+              exactBuffer = new ArrayBuffer(value.byteLength);
+              new Uint8Array(exactBuffer).set(value);
+            }
 
             sink.writeAt(fileReceived, exactBuffer);
             fileReceived += chunkLen;

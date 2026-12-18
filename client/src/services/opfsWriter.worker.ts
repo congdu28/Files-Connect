@@ -167,3 +167,5 @@ workerSelf.onmessage = (event: MessageEvent<WorkerRequest>) => {
     })();
   }
 };
+
+export {};
