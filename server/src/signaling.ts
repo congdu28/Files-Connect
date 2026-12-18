@@ -330,10 +330,60 @@ export function attachSignaling(
       peer.disconnectTimer = null;
     }
     peer.queuedSignals = [];
+    const staleWs = peer.ws;
+    peer.ws = null;
+    if (staleWs && staleWs.readyState === WebSocket.OPEN) {
+      try {
+        staleWs.close(4000, 'Session expired due to inactivity');
+      } catch {
+        // ignore
+      }
+    }
     if (peers.get(peer.id) === peer) {
       leaveCurrentRoom(peer);
       peers.delete(peer.id);
     }
+  }
+
+  function enterAwayState(peer: ConnectedPeer): void {
+    if (!peer.introduced || !peer.clientId || graceHoldMs <= 0) {
+      expirePeer(peer);
+      return;
+    }
+
+    const changed = peer.status !== 'away';
+    peer.status = 'away';
+
+    if (changed) {
+      broadcastToRoom(
+        getActiveRoom(peer),
+        {
+          type: 'peer-updated',
+          peer: toPublicPeer(peer)
+        },
+        peer.id
+      );
+    }
+
+    if (!peer.disconnectTimer) {
+      const peerToExpire = peer;
+      peer.disconnectTimer = setTimeout(() => {
+        expirePeer(peerToExpire);
+      }, graceHoldMs);
+      peer.disconnectTimer.unref();
+    }
+  }
+
+  function refreshAwayTimer(peer: ConnectedPeer): void {
+    if (peer.status !== 'away' || !peer.disconnectTimer || graceHoldMs <= 0) {
+      return;
+    }
+    clearTimeout(peer.disconnectTimer);
+    const peerToExpire = peer;
+    peer.disconnectTimer = setTimeout(() => {
+      expirePeer(peerToExpire);
+    }, graceHoldMs);
+    peer.disconnectTimer.unref();
   }
 
   const heartbeat = setInterval(() => {
@@ -418,7 +468,7 @@ export function attachSignaling(
     });
 
     ws.on('message', (data: RawData) => {
-      if (activePeer.ws !== ws) return;
+      if (activePeer.ws !== ws || peers.get(activePeer.id) !== activePeer) return;
 
       const now = Date.now();
       if (now - activePeer.msgWindowStart >= RATE_WINDOW_MS) {
@@ -457,6 +507,7 @@ export function attachSignaling(
       if (type === 'hello') {
         const incomingClientId = sanitizeClientId(msg.clientId);
         const incomingRoom = sanitizeRoomCode(msg.room);
+        const incomingStatus: PeerConnectionStatus = msg.status === 'away' ? 'away' : 'online';
 
         let reattached = false;
         let previousRoom = getActiveRoom(activePeer);
@@ -474,7 +525,7 @@ export function attachSignaling(
               existing.clientId === incomingClientId &&
               sameScope
             ) {
-              if (existing.disconnectTimer) {
+              if (incomingStatus === 'online' && existing.disconnectTimer) {
                 clearTimeout(existing.disconnectTimer);
                 existing.disconnectTimer = null;
               }
@@ -495,7 +546,6 @@ export function attachSignaling(
               activePeer.defaultGroup = defaultGroup;
               activePeer.alive = true;
               activePeer.missedPongs = 0;
-              activePeer.status = 'online';
               reattached = true;
               wasIntroduced = true;
               previousRoom = getActiveRoom(activePeer);
@@ -511,7 +561,20 @@ export function attachSignaling(
         activePeer.browser = sanitizeString(msg.browser, 'Browser', 32);
         activePeer.customRoom = incomingRoom;
         activePeer.introduced = true;
-        activePeer.status = 'online';
+        activePeer.status = incomingStatus;
+
+        if (incomingStatus === 'online') {
+          if (activePeer.disconnectTimer) {
+            clearTimeout(activePeer.disconnectTimer);
+            activePeer.disconnectTimer = null;
+          }
+        } else if (graceHoldMs > 0 && activePeer.clientId && !activePeer.disconnectTimer) {
+          const peerToExpire = activePeer;
+          activePeer.disconnectTimer = setTimeout(() => {
+            expirePeer(peerToExpire);
+          }, graceHoldMs);
+          activePeer.disconnectTimer.unref();
+        }
 
         const currentRoom = getActiveRoom(activePeer);
 
@@ -539,7 +602,7 @@ export function attachSignaling(
           activePeer.id
         );
 
-        if (activePeer.queuedSignals.length > 0) {
+        if (incomingStatus === 'online' && activePeer.queuedSignals.length > 0) {
           const queued = activePeer.queuedSignals.splice(0, activePeer.queuedSignals.length);
           for (const sig of queued) {
             safeSend(ws, sig);
@@ -549,6 +612,41 @@ export function attachSignaling(
       }
 
       if (!activePeer.introduced) return;
+
+      if (type === 'presence') {
+        if (msg.status === 'away') {
+          enterAwayState(activePeer);
+          return;
+        }
+        if (msg.status === 'online') {
+          if (activePeer.disconnectTimer) {
+            clearTimeout(activePeer.disconnectTimer);
+            activePeer.disconnectTimer = null;
+          }
+          activePeer.alive = true;
+          activePeer.missedPongs = 0;
+
+          if (activePeer.status !== 'online') {
+            activePeer.status = 'online';
+            broadcastToRoom(
+              getActiveRoom(activePeer),
+              {
+                type: 'peer-updated',
+                peer: toPublicPeer(activePeer)
+              },
+              activePeer.id
+            );
+          }
+
+          if (activePeer.queuedSignals.length > 0) {
+            const queued = activePeer.queuedSignals.splice(0, activePeer.queuedSignals.length);
+            for (const sig of queued) {
+              safeSend(ws, sig);
+            }
+          }
+        }
+        return;
+      }
 
       if (type === 'refresh-peers') {
         activePeer.alive = true;
@@ -650,6 +748,9 @@ export function attachSignaling(
         const forwarded = sanitizeRelayedMessage(type, msg, activePeer.id);
         if (!forwarded) return;
 
+        refreshAwayTimer(activePeer);
+        refreshAwayTimer(target);
+
         if (safeSend(target.ws, forwarded)) {
           return;
         }
@@ -680,32 +781,8 @@ export function attachSignaling(
 
     const handleDisconnect = () => {
       if (activePeer.ws !== ws) return;
-
-      if (!activePeer.introduced || !activePeer.clientId || graceHoldMs <= 0) {
-        expirePeer(activePeer);
-        return;
-      }
-
       activePeer.ws = null;
-      activePeer.status = 'away';
-      const currentRoom = getActiveRoom(activePeer);
-      broadcastToRoom(
-        currentRoom,
-        {
-          type: 'peer-updated',
-          peer: toPublicPeer(activePeer)
-        },
-        activePeer.id
-      );
-
-      if (activePeer.disconnectTimer) {
-        clearTimeout(activePeer.disconnectTimer);
-      }
-      const peerToExpire = activePeer;
-      activePeer.disconnectTimer = setTimeout(() => {
-        expirePeer(peerToExpire);
-      }, graceHoldMs);
-      activePeer.disconnectTimer.unref();
+      enterAwayState(activePeer);
     };
 
     ws.on('close', handleDisconnect);

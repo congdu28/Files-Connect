@@ -1224,26 +1224,69 @@ textarea {
   background: var(--ok);
 }
 
-.peer-away-dot {
+.peer-online-dot {
   position: absolute;
-  right: 3px;
-  bottom: 3px;
-  width: 16px;
-  height: 16px;
+  right: 4px;
+  bottom: 4px;
+  width: 15px;
+  height: 15px;
   border-radius: 50%;
-  background: var(--warn);
+  background: var(--ok);
   border: 2.5px solid var(--bg-solid);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 0 0 2px var(--ok-soft), 0 2px 6px rgba(47, 184, 88, 0.35);
+  animation: badgePop 0.25s var(--spring);
+}
+
+.peer-away-badge {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #7c8598;
+  color: #ffffff;
+  border: 2.5px solid var(--bg-solid);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+  animation: badgePop 0.25s var(--spring);
+}
+
+[data-theme='dark'] .peer-away-badge {
+  background: #5b6478;
 }
 
 .peer-node--away .peer-avatar-circle {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--text-tertiary);
+  filter: grayscale(1);
+  opacity: 0.82;
+  box-shadow: none;
+}
+
+.peer-node--away .peer-name {
+  color: var(--text-secondary);
+}
+
+.peer-node--away .peer-ring-track {
+  stroke-dasharray: 4 4;
+  opacity: 0.65;
+}
+
+.peer-node--away .peer-text-pill {
   opacity: 0.78;
 }
 
 .peer-away-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   font-size: 0.76rem;
   font-weight: 600;
-  color: var(--warn);
+  color: var(--text-secondary);
 }
 
 @keyframes badgePop {

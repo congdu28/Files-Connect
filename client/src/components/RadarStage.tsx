@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Check,
   CheckSquare,
+  Clock,
   FileIcon,
   FileUp,
   Info,
@@ -176,7 +177,10 @@ export function RadarStage({
   const handlePeerFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = event.target.files;
     if (fileList && fileList.length > 0 && selectedPeer) {
-      onSendFilesToPeers([selectedPeer], Array.from(fileList));
+      const livePeer = peers.find((p) => p.id === selectedPeer.id);
+      if (livePeer) {
+        onSendFilesToPeers([livePeer], Array.from(fileList));
+      }
     }
   };
 
@@ -467,7 +471,7 @@ export function RadarStage({
                     ringProgress = 0.14;
                     isPulsing = true;
                     activeDirection = latestTransfer.direction;
-                    liveLabel = 'Đang chờ...';
+                    liveLabel = isAway ? 'Chờ quay lại...' : 'Đang chờ...';
                   } else if (latestTransfer.status === 'connecting') {
                     ringProgress = 0.22;
                     isPulsing = true;
@@ -490,13 +494,16 @@ export function RadarStage({
                     }
                     speedDirection = latestTransfer.direction;
                     speedText = formatSpeed(latestTransfer.speedBps);
-                  } else if (latestTransfer.status === 'completed') {
+                  } else if (latestTransfer.status === 'completed' && !isAway) {
                     ringProgress = 1;
                     isCompleted = true;
                     nodeStateClass = 'peer-node--completed';
                     liveLabel = 'Hoàn tất';
                     liveToneClass = 'peer-live-status--ok';
-                  } else if (latestTransfer.status === 'error' || latestTransfer.status === 'rejected') {
+                  } else if (
+                    (latestTransfer.status === 'error' || latestTransfer.status === 'rejected') &&
+                    !isAway
+                  ) {
                     ringProgress = 1;
                     nodeStateClass = 'peer-node--error';
                     liveLabel = latestTransfer.status === 'rejected' ? 'Đã từ chối' : 'Lỗi';
@@ -629,17 +636,27 @@ export function RadarStage({
                           </span>
                         )}
 
-                        {!isSelected && isCompleted && (
+                        {!isSelected && isAway && (
+                          <span
+                            className="peer-away-badge"
+                            title="Thiết bị đang thoát tab — chờ sẵn sàng tối đa 3 phút"
+                            aria-label="Chờ sẵn sàng"
+                          >
+                            <Clock size={12} strokeWidth={2.5} />
+                          </span>
+                        )}
+
+                        {!isSelected && !isAway && isCompleted && (
                           <span className="peer-done-badge" aria-label="Hoàn tất">
                             <Check size={12} strokeWidth={3} />
                           </span>
                         )}
 
-                        {!isSelected && !isCompleted && isAway && (
+                        {!isSelected && !isAway && !isCompleted && (
                           <span
-                            className="peer-away-dot"
-                            title="Thiết bị đang tạm ẩn tab — vẫn giữ kết nối 3 phút"
-                            aria-label="Tạm ẩn"
+                            className="peer-online-dot"
+                            title="Đang sẵn sàng gửi nhận"
+                            aria-label="Sẵn sàng"
                           />
                         )}
                       </div>
@@ -651,7 +668,10 @@ export function RadarStage({
                             {liveLabel}
                           </span>
                         ) : isAway ? (
-                          <span className="peer-away-label">Tạm ẩn • Giữ kết nối 3 phút</span>
+                          <span className="peer-away-label">
+                            <Clock size={12} strokeWidth={2.2} />
+                            <span>Chờ sẵn sàng • 3 phút</span>
+                          </span>
                         ) : (
                           <span className="peer-sub">
                             {peer.os} • {peer.browser}

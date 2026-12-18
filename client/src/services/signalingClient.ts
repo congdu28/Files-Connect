@@ -38,6 +38,7 @@ export class SignalingClient {
   private pongTimeoutTimer: number | null = null;
   private disconnectGraceTimer: number | null = null;
   private lastResumeCheckAt = 0;
+  private currentPresence: 'online' | 'away' = 'online';
   private backoffMs = 500;
   private disposed = false;
   private profile: HelloProfile;
@@ -45,16 +46,34 @@ export class SignalingClient {
   private messageListeners = new Set<SignalListener>();
   private statusListeners = new Set<StatusListener>();
   private readonly handleVisibilityOrOnline: () => void;
+  private readonly handlePageHide: () => void;
 
   constructor(initialProfile: HelloProfile) {
     this.profile = initialProfile;
     this.clientId = getOrCreateClientId();
+    this.currentPresence =
+      typeof document !== 'undefined' && document.visibilityState === 'hidden' ? 'away' : 'online';
+
+    this.handlePageHide = () => {
+      if (this.disposed) return;
+      this.syncPresence('away');
+      this.stopHeartbeat();
+      if (this.reconnectTimer !== null) {
+        window.clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+    };
 
     this.handleVisibilityOrOnline = () => {
       if (this.disposed) return;
       if (document.visibilityState === 'hidden') {
-        // Avoid false pong timeouts when mobile OS throttles background timers
+        // Tell peers we're on a 3-minute away hold and pause background timers
+        this.syncPresence('away');
         this.stopHeartbeat();
+        if (this.reconnectTimer !== null) {
+          window.clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = null;
+        }
         return;
       }
 
@@ -67,6 +86,9 @@ export class SignalingClient {
         this.connect();
       } else if (this.ws.readyState === WebSocket.OPEN) {
         this.startHeartbeat();
+        if (this.currentPresence !== 'online') {
+          this.syncPresence('online');
+        }
         const now = Date.now();
         if (now - this.lastResumeCheckAt >= 800) {
           this.lastResumeCheckAt = now;
@@ -78,6 +100,8 @@ export class SignalingClient {
     document.addEventListener('visibilitychange', this.handleVisibilityOrOnline);
     window.addEventListener('focus', this.handleVisibilityOrOnline);
     window.addEventListener('online', this.handleVisibilityOrOnline);
+    window.addEventListener('pageshow', this.handleVisibilityOrOnline);
+    window.addEventListener('pagehide', this.handlePageHide);
   }
 
   connect(): void {
@@ -95,12 +119,15 @@ export class SignalingClient {
       this.backoffMs = 500;
       this.clearDisconnectGrace();
       this.emitStatus(true);
+      const status = document.visibilityState === 'hidden' ? 'away' : 'online';
+      this.currentPresence = status;
       this.send({
         type: 'hello',
         clientId: this.clientId,
+        status,
         ...this.profile
       });
-      if (document.visibilityState !== 'hidden') {
+      if (status === 'online') {
         this.startHeartbeat();
       }
     });
@@ -120,7 +147,7 @@ export class SignalingClient {
       }
     });
 
-    ws.addEventListener('close', () => {
+    ws.addEventListener('close', (event) => {
       this.stopHeartbeat();
       this.ws = null;
       if (this.disconnectGraceTimer === null && !this.disposed) {
@@ -129,7 +156,9 @@ export class SignalingClient {
           this.emitStatus(false);
         }, DISCONNECT_GRACE_MS);
       }
-      this.scheduleReconnect();
+      if (document.visibilityState !== 'hidden' && event.code !== 4000) {
+        this.scheduleReconnect();
+      }
     });
 
     ws.addEventListener('error', () => {
@@ -151,6 +180,13 @@ export class SignalingClient {
       this.heartbeatTimer = null;
     }
     this.clearPongTimeout();
+  }
+
+  private syncPresence(next: 'online' | 'away'): void {
+    this.currentPresence = next;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.send({ type: 'presence', status: next });
+    }
   }
 
   private clearDisconnectGrace(): void {
@@ -223,6 +259,9 @@ export class SignalingClient {
       return;
     }
 
+    if (this.currentPresence !== 'online') {
+      this.syncPresence('online');
+    }
     this.send({ type: 'refresh-peers' });
     this.sendPing(2500);
   }
@@ -262,6 +301,8 @@ export class SignalingClient {
     document.removeEventListener('visibilitychange', this.handleVisibilityOrOnline);
     window.removeEventListener('focus', this.handleVisibilityOrOnline);
     window.removeEventListener('online', this.handleVisibilityOrOnline);
+    window.removeEventListener('pageshow', this.handleVisibilityOrOnline);
+    window.removeEventListener('pagehide', this.handlePageHide);
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
