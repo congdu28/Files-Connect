@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  RefreshCw,
   Trash2,
   X,
   XCircle
@@ -17,6 +18,7 @@ import { formatBytes, formatEta, formatSpeed } from '../utils/format';
 interface TransferListProps {
   transfers: TransferItem[];
   onCancel: (transferId: string) => void;
+  onResume?: (transferId: string) => void;
   onDismissItem: (transferId: string) => void;
   onClearFinished: () => void;
 }
@@ -29,6 +31,8 @@ function getStatusLabel(item: TransferItem): string {
       return 'Đang kết nối...';
     case 'transferring':
       return `Đang truyền (${item.currentFileIndex + 1}/${item.files.length})`;
+    case 'paused':
+      return 'Tạm dừng — giữ tiến độ để nối lại';
     case 'completed':
       return 'Hoàn tất';
     case 'rejected':
@@ -43,6 +47,7 @@ function getStatusLabel(item: TransferItem): string {
 export function TransferList({
   transfers,
   onCancel,
+  onResume,
   onDismissItem,
   onClearFinished
 }: TransferListProps) {
@@ -81,11 +86,15 @@ export function TransferList({
   if (transfers.length === 0) return null;
 
   const activeTransfer = transfers.find(
-    (t) => t.status === 'transferring' || t.status === 'connecting' || t.status === 'waiting'
+    (t) =>
+      t.status === 'transferring' ||
+      t.status === 'connecting' ||
+      t.status === 'waiting' ||
+      t.status === 'paused'
   );
 
   const collapsedSummary = activeTransfer
-    ? `Đang truyền • ${
+    ? `${activeTransfer.status === 'paused' ? 'Tạm dừng' : 'Đang truyền'} • ${
         activeTransfer.totalBytes > 0
           ? Math.min(100, Math.round((activeTransfer.transferredBytes / activeTransfer.totalBytes) * 100))
           : 0
@@ -148,7 +157,8 @@ export function TransferList({
               const isActive =
                 item.status === 'waiting' ||
                 item.status === 'connecting' ||
-                item.status === 'transferring';
+                item.status === 'transferring' ||
+                item.status === 'paused';
 
               return (
                 <div key={item.id} className={`transfer-card transfer-card--${item.status}`}>
@@ -174,6 +184,17 @@ export function TransferList({
                     </div>
 
                     <div className="transfer-badges">
+                      {item.status === 'paused' && item.direction === 'send' && onResume && (
+                        <button
+                          type="button"
+                          className="btn-resume-chip"
+                          onClick={() => onResume(item.id)}
+                          title="Thử truyền tiếp ngay"
+                        >
+                          <RefreshCw size={11} />
+                          <span>Nối lại</span>
+                        </button>
+                      )}
                       <span className="transport-badge">
                         {item.transport === 'webrtc' ? 'P2P' : 'LAN'}
                       </span>
@@ -226,6 +247,7 @@ export function TransferList({
                           {eta ? ` • ~${eta}` : ''} • {percent}%
                         </>
                       )}
+                      {item.status === 'paused' && `${percent}%`}
                       {item.status === 'completed' && formatBytes(item.totalBytes)}
                     </span>
                   </div>

@@ -15,7 +15,7 @@ interface OpfsWritableStream {
 
 interface OpfsFileHandle {
   getFile(): Promise<File>;
-  createWritable?: () => Promise<OpfsWritableStream>;
+  createWritable?: (options?: { keepExistingData?: boolean }) => Promise<OpfsWritableStream>;
 }
 
 interface OpfsDirectoryHandle {
@@ -31,9 +31,23 @@ export interface FinalizedFile {
   opfsFileName?: string;
 }
 
+export interface PausedSinkState {
+  receivedBytes: number;
+  opfsFileName?: string;
+  memoryParts?: BlobPart[];
+}
+
+export interface ResumeSinkOptions {
+  offset: number;
+  opfsFileName?: string;
+  memoryParts?: BlobPart[];
+}
+
 export interface FileReceiveSink {
   readonly mode: 'opfs-worker' | 'opfs-writable' | 'memory';
+  readonly initialOffset: number;
   writeAt(offset: number, chunk: ArrayBuffer): void;
+  pause(): Promise<PausedSinkState>;
   finalize(): Promise<FinalizedFile>;
   abort(): Promise<void>;
 }
@@ -89,10 +103,15 @@ export async function cleanupStaleOpfsFiles(): Promise<void> {
   }
 }
 
-function createMemorySink(expectedSize: number, mimeType: string): FileReceiveSink {
-  let parts: BlobPart[] = [];
+function createMemorySink(
+  expectedSize: number,
+  mimeType: string,
+  initialParts: BlobPart[] = [],
+  initialOffset = 0
+): FileReceiveSink {
+  let parts: BlobPart[] = initialParts.length > 0 ? [...initialParts] : [];
   let uncompactedBytes = 0;
-  let nextExpectedOffset = 0;
+  let nextExpectedOffset = initialOffset;
   const pendingOutOfOrder = new Map<number, ArrayBuffer>();
   let aborted = false;
 
@@ -108,6 +127,7 @@ function createMemorySink(expectedSize: number, mimeType: string): FileReceiveSi
 
   return {
     mode: 'memory',
+    initialOffset,
     writeAt(offset: number, chunk: ArrayBuffer) {
       if (aborted || chunk.byteLength === 0) return;
 
@@ -122,6 +142,17 @@ function createMemorySink(expectedSize: number, mimeType: string): FileReceiveSi
       } else if (offset > nextExpectedOffset) {
         pendingOutOfOrder.set(offset, chunk);
       }
+    },
+    async pause(): Promise<PausedSinkState> {
+      aborted = true;
+      pendingOutOfOrder.clear();
+      const snapshot = nextExpectedOffset > 0 && parts.length > 0 ? [new Blob(parts)] : [];
+      parts = [];
+      uncompactedBytes = 0;
+      return {
+        receivedBytes: nextExpectedOffset,
+        memoryParts: snapshot
+      };
     },
     async finalize(): Promise<FinalizedFile> {
       if (aborted) {
@@ -172,6 +203,7 @@ async function hasEnoughQuota(expectedSize: number): Promise<boolean> {
 interface WorkerAck {
   id: number;
   ok: boolean;
+  size?: number;
   error?: string;
 }
 
@@ -179,7 +211,8 @@ async function tryCreateWorkerOpfsSink(
   dir: OpfsDirectoryHandle,
   tempFileName: string,
   expectedSize: number,
-  mimeType: string
+  mimeType: string,
+  resumeOffset = 0
 ): Promise<FileReceiveSink | null> {
   if (typeof Worker === 'undefined') return null;
 
@@ -197,6 +230,7 @@ async function tryCreateWorkerOpfsSink(
   >();
   let asyncWriteError: string | null = null;
   let closed = false;
+  let writtenBytes = resumeOffset;
 
   const rejectAllPending = (err: Error) => {
     for (const [id, entry] of pendingRpc.entries()) {
@@ -241,7 +275,8 @@ async function tryCreateWorkerOpfsSink(
     const openRes = await callRpc({
       op: 'open',
       dirName: OPFS_TEMP_DIR,
-      fileName: tempFileName
+      fileName: tempFileName,
+      resumeOffset
     });
     if (!openRes.ok) {
       worker.terminate();
@@ -255,9 +290,41 @@ async function tryCreateWorkerOpfsSink(
 
   return {
     mode: 'opfs-worker',
+    initialOffset: resumeOffset,
     writeAt(offset: number, chunk: ArrayBuffer) {
       if (closed || asyncWriteError || chunk.byteLength === 0) return;
+      const chunkLen = chunk.byteLength;
+      if (offset >= writtenBytes) {
+        writtenBytes = offset + chunkLen;
+      }
       worker.postMessage({ id: 0, op: 'write', offset, buffer: chunk }, [chunk]);
+    },
+    async pause(): Promise<PausedSinkState> {
+      if (closed) {
+        return { receivedBytes: writtenBytes, opfsFileName: tempFileName };
+      }
+      closed = true;
+      try {
+        if (asyncWriteError) {
+          throw new Error(asyncWriteError);
+        }
+        const pauseRes = await callRpc({ op: 'pause' }, 15_000);
+        worker.terminate();
+        if (!pauseRes.ok) {
+          await deleteOpfsTempFile(tempFileName);
+          return { receivedBytes: 0 };
+        }
+        const verifiedSize =
+          typeof pauseRes.size === 'number' ? Math.min(writtenBytes, pauseRes.size) : writtenBytes;
+        return {
+          receivedBytes: verifiedSize,
+          opfsFileName: tempFileName
+        };
+      } catch {
+        worker.terminate();
+        await deleteOpfsTempFile(tempFileName);
+        return { receivedBytes: 0 };
+      }
     },
     async finalize(): Promise<FinalizedFile> {
       if (closed) {
@@ -307,28 +374,67 @@ async function tryCreateWritableOpfsSink(
   dir: OpfsDirectoryHandle,
   tempFileName: string,
   expectedSize: number,
-  mimeType: string
+  mimeType: string,
+  resumeOffset = 0
 ): Promise<FileReceiveSink | null> {
   try {
     const fileHandle = await dir.getFileHandle(tempFileName, { create: true });
     if (typeof fileHandle.createWritable !== 'function') {
-      await dir.removeEntry(tempFileName).catch(() => {});
+      if (resumeOffset === 0) {
+        await dir.removeEntry(tempFileName).catch(() => {});
+      }
       return null;
     }
-    const writable = await fileHandle.createWritable();
+    if (resumeOffset > 0) {
+      const existing = await fileHandle.getFile();
+      if (existing.size < resumeOffset) {
+        return null;
+      }
+    }
+    const writable = await fileHandle.createWritable(
+      resumeOffset > 0 ? { keepExistingData: true } : undefined
+    );
     let writeChain: Promise<void> = Promise.resolve();
     let writeError: Error | null = null;
     let closed = false;
+    let writtenBytes = resumeOffset;
 
     return {
       mode: 'opfs-writable',
+      initialOffset: resumeOffset,
       writeAt(offset: number, chunk: ArrayBuffer) {
         if (closed || writeError || chunk.byteLength === 0) return;
+        const chunkLen = chunk.byteLength;
+        if (offset >= writtenBytes) {
+          writtenBytes = offset + chunkLen;
+        }
         writeChain = writeChain
           .then(() => writable.write({ type: 'write', position: offset, data: chunk }))
           .catch((err) => {
             writeError = err instanceof Error ? err : new Error('OPFS writable error');
           });
+      },
+      async pause(): Promise<PausedSinkState> {
+        if (closed) {
+          return { receivedBytes: writtenBytes, opfsFileName: tempFileName };
+        }
+        closed = true;
+        try {
+          await writeChain;
+          if (writeError) throw writeError;
+          await writable.close();
+          const diskFile = await fileHandle.getFile();
+          return {
+            receivedBytes: Math.min(writtenBytes, diskFile.size),
+            opfsFileName: tempFileName
+          };
+        } catch {
+          if (writable.abort) {
+            await writable.abort().catch(() => {});
+          }
+          await deleteOpfsTempFile(tempFileName);
+          return { receivedBytes: 0 };
+        }
       },
       async finalize(): Promise<FinalizedFile> {
         if (closed) {
@@ -371,15 +477,46 @@ async function tryCreateWritableOpfsSink(
       }
     };
   } catch {
-    await deleteOpfsTempFile(tempFileName);
+    if (resumeOffset === 0) {
+      await deleteOpfsTempFile(tempFileName);
+    }
     return null;
   }
 }
 
 export async function createFileReceiveSink(
   expectedSize: number,
-  mimeType: string
+  mimeType: string,
+  resumeFrom?: ResumeSinkOptions
 ): Promise<FileReceiveSink> {
+  if (resumeFrom && resumeFrom.offset > 0) {
+    if (resumeFrom.opfsFileName) {
+      const dir = await getOpfsTempDir(true);
+      if (dir) {
+        const workerResumed = await tryCreateWorkerOpfsSink(
+          dir,
+          resumeFrom.opfsFileName,
+          expectedSize,
+          mimeType,
+          resumeFrom.offset
+        );
+        if (workerResumed) return workerResumed;
+
+        const writableResumed = await tryCreateWritableOpfsSink(
+          dir,
+          resumeFrom.opfsFileName,
+          expectedSize,
+          mimeType,
+          resumeFrom.offset
+        );
+        if (writableResumed) return writableResumed;
+      }
+      await deleteOpfsTempFile(resumeFrom.opfsFileName);
+    } else if (resumeFrom.memoryParts && resumeFrom.memoryParts.length > 0) {
+      return createMemorySink(expectedSize, mimeType, resumeFrom.memoryParts, resumeFrom.offset);
+    }
+  }
+
   if (expectedSize <= OPFS_MIN_FILE_BYTES) {
     return createMemorySink(expectedSize, mimeType);
   }

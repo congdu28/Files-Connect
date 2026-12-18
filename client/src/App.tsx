@@ -10,8 +10,11 @@ import { cleanupStaleOpfsFiles, deleteOpfsTempFile } from './services/opfsStorag
 import { SignalingClient } from './services/signalingClient';
 import {
   hasTurnConfigured,
+  type PartialTransferCheckpoint,
   prefetchIceServers,
+  type SendResumeOptions,
   WebRtcFallbackError,
+  WebRtcInterruptedError,
   WebRtcTransferSession
 } from './services/webrtcTransfer';
 import type {
@@ -45,6 +48,8 @@ type ThemeMode = 'light' | 'dark';
 const THEME_STORAGE_KEY = 'files_connect_theme';
 const AUTO_ACCEPT_STORAGE_KEY = 'files_connect_auto_accept';
 const ROOM_SESSION_KEY = 'files_connect_room';
+const RESUME_GRACE_MS = 180_000;
+const RESUME_RETRY_INTERVAL_MS = 4500;
 
 interface ActiveSessionHandle {
   mode: ActiveTransport;
@@ -56,6 +61,11 @@ interface ActiveSessionHandle {
   direction: 'send' | 'receive';
   started?: boolean;
   fallbackTriggered?: boolean;
+  paused?: boolean;
+  resuming?: boolean;
+  checkpoint?: PartialTransferCheckpoint;
+  resumeExpiryTimer?: number;
+  resumeRetryTimer?: number;
 }
 
 function getInitialTheme(): ThemeMode {
@@ -390,8 +400,79 @@ export default function App() {
     [appendDownloadLink, updateTransfer]
   );
 
+  const clearSessionTimers = useCallback((session: ActiveSessionHandle) => {
+    if (session.resumeExpiryTimer !== undefined) {
+      window.clearTimeout(session.resumeExpiryTimer);
+      session.resumeExpiryTimer = undefined;
+    }
+    if (session.resumeRetryTimer !== undefined) {
+      window.clearInterval(session.resumeRetryTimer);
+      session.resumeRetryTimer = undefined;
+    }
+  }, []);
+
+  const cleanupSessionCheckpoint = useCallback((session: ActiveSessionHandle) => {
+    if (session.checkpoint?.opfsFileName) {
+      void deleteOpfsTempFile(session.checkpoint.opfsFileName);
+    }
+    session.checkpoint = undefined;
+  }, []);
+
+  const armResumeExpiry = useCallback(
+    (transferId: string, session: ActiveSessionHandle) => {
+      if (session.resumeExpiryTimer !== undefined) return;
+      session.resumeExpiryTimer = window.setTimeout(() => {
+        session.resumeExpiryTimer = undefined;
+        const current = sessionsRef.current.get(transferId);
+        if (!current || !current.paused) return;
+        clearSessionTimers(current);
+        cleanupSessionCheckpoint(current);
+        sessionsRef.current.delete(transferId);
+        updateTransfer(transferId, {
+          status: 'error',
+          speedBps: 0,
+          errorMessage: 'Hết thời gian chờ nối lại (3 phút)'
+        });
+      }, RESUME_GRACE_MS);
+    },
+    [cleanupSessionCheckpoint, clearSessionTimers, updateTransfer]
+  );
+
+  const triggerResumeRequest = useCallback((transferId: string) => {
+    const session = sessionsRef.current.get(transferId);
+    const signaling = signalingRef.current;
+    if (!session || !signaling || session.direction !== 'send' || !session.paused || session.resuming) {
+      return false;
+    }
+    return signaling.send({
+      type: 'transfer-resume-request',
+      to: session.peerId,
+      transferId
+    });
+  }, []);
+
+  const scheduleSenderResumeRetry = useCallback(
+    (transferId: string, session: ActiveSessionHandle) => {
+      if (session.resumeRetryTimer !== undefined) return;
+      session.resumeRetryTimer = window.setInterval(() => {
+        const current = sessionsRef.current.get(transferId);
+        if (!current || !current.paused || current.resuming) return;
+        const peer = peersRef.current.find((p) => p.id === current.peerId);
+        if (peer && peer.status !== 'away') {
+          triggerResumeRequest(transferId);
+        }
+      }, RESUME_RETRY_INTERVAL_MS);
+    },
+    [triggerResumeRequest]
+  );
+
   const startSenderWebRtc = useCallback(
-    async (transferId: string, peerId: string, files: File[]) => {
+    async (
+      transferId: string,
+      peerId: string,
+      files: File[],
+      resumeOptions?: SendResumeOptions
+    ) => {
       const signaling = signalingRef.current;
       const session = sessionsRef.current.get(transferId);
       if (!signaling || !session) return;
@@ -401,18 +482,26 @@ export default function App() {
       const rtc = new WebRtcTransferSession(transferId, peerId, signaling, rtcTimeoutMs);
       session.mode = 'webrtc';
       session.rtc = rtc;
+      session.paused = false;
+      session.resuming = Boolean(resumeOptions);
       updateTransfer(transferId, { status: 'connecting', transport: 'webrtc' });
 
       try {
-        await rtc.sendFiles(files, (prog) => {
-          updateTransfer(transferId, {
-            status: 'transferring',
-            transferredBytes: prog.transferredBytes,
-            speedBps: prog.speedBps,
-            currentFileIndex: prog.currentFileIndex
-          });
-        });
+        await rtc.sendFiles(
+          files,
+          (prog) => {
+            session.resuming = false;
+            updateTransfer(transferId, {
+              status: 'transferring',
+              transferredBytes: prog.transferredBytes,
+              speedBps: prog.speedBps,
+              currentFileIndex: prog.currentFileIndex
+            });
+          },
+          resumeOptions
+        );
         const total = files.reduce((sum, f) => sum + f.size, 0);
+        clearSessionTimers(session);
         updateTransfer(transferId, {
           status: 'completed',
           transferredBytes: total,
@@ -423,7 +512,27 @@ export default function App() {
         sessionsRef.current.delete(transferId);
       } catch (err) {
         rtc.close();
-        if (err instanceof WebRtcFallbackError && transportModeRef.current === 'auto') {
+        session.rtc = undefined;
+
+        if (
+          err instanceof WebRtcInterruptedError ||
+          (resumeOptions && err instanceof WebRtcFallbackError)
+        ) {
+          session.paused = true;
+          session.resuming = false;
+          updateTransfer(transferId, { status: 'paused', speedBps: 0 });
+          armResumeExpiry(transferId, session);
+          scheduleSenderResumeRetry(transferId, session);
+          showToast('Kết nối tạm gián đoạn — sẽ tự truyền tiếp khi nối lại');
+          return;
+        }
+
+        if (
+          !resumeOptions &&
+          err instanceof WebRtcFallbackError &&
+          transportModeRef.current === 'auto'
+        ) {
+          clearSessionTimers(session);
           signaling.send({
             type: 'transport-fallback',
             to: peerId,
@@ -434,6 +543,8 @@ export default function App() {
           await startSenderRelay(transferId, files);
           return;
         }
+
+        clearSessionTimers(session);
         const msg = err instanceof Error ? err.message : 'Lỗi kết nối WebRTC';
         if (msg.includes('cancelled')) {
           updateTransfer(transferId, { status: 'cancelled' });
@@ -443,7 +554,14 @@ export default function App() {
         sessionsRef.current.delete(transferId);
       }
     },
-    [showToast, startSenderRelay, updateTransfer]
+    [
+      armResumeExpiry,
+      clearSessionTimers,
+      scheduleSenderResumeRetry,
+      showToast,
+      startSenderRelay,
+      updateTransfer
+    ]
   );
 
   const acceptIncomingOffer = useCallback(
@@ -529,6 +647,16 @@ export default function App() {
                 : 'Đã quét lại • Chưa thấy thiết bị nào khác'
             );
           }
+          if (msg.type === 'welcome' || msg.type === 'room-changed' || msg.type === 'peers-sync') {
+            for (const [tid, s] of sessionsRef.current.entries()) {
+              if (s.direction === 'send' && s.paused && !s.resuming) {
+                const onlinePeer = msg.peers.find((p) => p.id === s.peerId && p.status !== 'away');
+                if (onlinePeer) {
+                  triggerResumeRequest(tid);
+                }
+              }
+            }
+          }
           break;
         }
         case 'peer-joined': {
@@ -542,6 +670,13 @@ export default function App() {
         }
         case 'peer-updated': {
           setPeers((prev) => prev.map((p) => (p.id === msg.peer.id ? msg.peer : p)));
+          if (msg.peer.status !== 'away') {
+            for (const [tid, s] of sessionsRef.current.entries()) {
+              if (s.direction === 'send' && s.paused && !s.resuming && s.peerId === msg.peer.id) {
+                triggerResumeRequest(tid);
+              }
+            }
+          }
           break;
         }
         case 'peer-left': {
@@ -552,16 +687,24 @@ export default function App() {
           for (const [tid, s] of sessionsRef.current.entries()) {
             if (s.peerId === msg.peerId) {
               const currentItem = transfersRef.current.find((t) => t.id === tid);
-              if (currentItem?.status === 'waiting' || currentItem?.status === 'connecting') {
+              if (
+                currentItem?.status === 'waiting' ||
+                currentItem?.status === 'connecting' ||
+                currentItem?.status === 'paused'
+              ) {
                 staleIds.push(tid);
               }
             }
           }
           for (const tid of staleIds) {
             const staleSession = sessionsRef.current.get(tid);
-            staleSession?.rtc?.cancel();
-            staleSession?.abortController?.abort();
-            sessionsRef.current.delete(tid);
+            if (staleSession) {
+              clearSessionTimers(staleSession);
+              staleSession.rtc?.cancel();
+              staleSession.abortController?.abort();
+              cleanupSessionCheckpoint(staleSession);
+              sessionsRef.current.delete(tid);
+            }
             updateTransfer(tid, {
               status: 'error',
               errorMessage: 'Thiết bị đối tác đã ngắt kết nối'
@@ -614,12 +757,58 @@ export default function App() {
         case 'transfer-cancel': {
           const session = sessionsRef.current.get(msg.transferId);
           if (session) {
+            clearSessionTimers(session);
             session.rtc?.cancel();
             session.abortController?.abort();
+            cleanupSessionCheckpoint(session);
             sessionsRef.current.delete(msg.transferId);
             updateTransfer(msg.transferId, { status: 'cancelled' });
           }
           setIncomingOffers((prev) => prev.filter((o) => o.transferId !== msg.transferId));
+          break;
+        }
+        case 'transfer-resume-request': {
+          const session = sessionsRef.current.get(msg.transferId);
+          if (!session || session.direction !== 'receive' || !session.paused || !session.checkpoint) {
+            client.send({
+              type: 'transfer-cancel',
+              to: msg.from,
+              transferId: msg.transferId
+            });
+            break;
+          }
+          if (session.resuming) break;
+          session.resuming = true;
+          clearSessionTimers(session);
+          updateTransfer(msg.transferId, { status: 'connecting', speedBps: 0 });
+          client.send({
+            type: 'transfer-resume-ready',
+            to: msg.from,
+            transferId: msg.transferId,
+            resumeIndex: session.checkpoint.currentFileIndex,
+            resumeOffset: session.checkpoint.currentFileOffset
+          });
+          break;
+        }
+        case 'transfer-resume-ready': {
+          const session = sessionsRef.current.get(msg.transferId);
+          if (
+            !session ||
+            session.direction !== 'send' ||
+            !session.files ||
+            !session.paused ||
+            session.resuming
+          ) {
+            break;
+          }
+          clearSessionTimers(session);
+          session.paused = false;
+          session.resuming = true;
+          showToast('Đã kết nối lại — đang truyền tiếp tệp');
+          void startSenderWebRtc(msg.transferId, msg.from, session.files, {
+            startFileIndex: msg.resumeIndex,
+            startFileOffset: msg.resumeOffset
+          });
           break;
         }
         case 'transport-fallback': {
@@ -639,6 +828,13 @@ export default function App() {
         case 'rtc-offer': {
           const session = sessionsRef.current.get(msg.transferId);
           if (!session || session.direction !== 'receive' || !session.meta || session.rtc) break;
+          const resumeCheckpoint = session.paused ? session.checkpoint : undefined;
+          if (resumeCheckpoint) {
+            session.paused = false;
+            session.resuming = false;
+            session.checkpoint = undefined;
+            clearSessionTimers(session);
+          }
           const rtcTimeoutMs =
             deploymentModeRef.current === 'vercel' ? (hasTurnConfigured() ? 8500 : 6500) : 3500;
           const rtc = new WebRtcTransferSession(msg.transferId, msg.from, client, rtcTimeoutMs);
@@ -658,10 +854,12 @@ export default function App() {
                   currentFileIndex: prog.currentFileIndex
                 });
               },
-              (link) => appendDownloadLink(msg.transferId, link)
+              (link) => appendDownloadLink(msg.transferId, link),
+              resumeCheckpoint
             )
             .then(() => {
               if (!session.fallbackTriggered) {
+                clearSessionTimers(session);
                 const total = session.meta?.reduce((sum, f) => sum + f.size, 0) ?? 0;
                 updateTransfer(msg.transferId, {
                   status: 'completed',
@@ -674,8 +872,35 @@ export default function App() {
               }
             })
             .catch((err) => {
+              session.rtc = undefined;
               if (session.fallbackTriggered) return;
+
+              if (err instanceof WebRtcInterruptedError) {
+                session.paused = true;
+                session.resuming = false;
+                session.checkpoint = err.checkpoint;
+
+                let pausedBytes = 0;
+                if (err.checkpoint && session.meta) {
+                  for (const idx of err.checkpoint.completedFileIndices) {
+                    pausedBytes += session.meta[idx]?.size ?? 0;
+                  }
+                  pausedBytes += err.checkpoint.currentFileOffset;
+                }
+
+                updateTransfer(msg.transferId, {
+                  status: 'paused',
+                  speedBps: 0,
+                  ...(pausedBytes > 0 ? { transferredBytes: pausedBytes } : {})
+                });
+                armResumeExpiry(msg.transferId, session);
+                showToast('Kết nối tạm gián đoạn — đã giữ tiến độ để truyền tiếp');
+                return;
+              }
+
               if (err instanceof WebRtcFallbackError) return;
+              clearSessionTimers(session);
+              cleanupSessionCheckpoint(session);
               const errMsg = err instanceof Error ? err.message : 'Lỗi nhận WebRTC';
               if (!errMsg.includes('cancelled')) {
                 updateTransfer(msg.transferId, { status: 'error', errorMessage: errMsg });
@@ -735,8 +960,10 @@ export default function App() {
         window.clearTimeout(scanTimerRef.current);
       }
       for (const s of sessionsRef.current.values()) {
+        clearSessionTimers(s);
         s.rtc?.cancel();
         s.abortController?.abort();
+        cleanupSessionCheckpoint(s);
       }
       sessionsRef.current.clear();
       client.dispose();
@@ -936,8 +1163,10 @@ export default function App() {
   const handleCancelTransfer = (transferId: string) => {
     const session = sessionsRef.current.get(transferId);
     if (session) {
+      clearSessionTimers(session);
       session.rtc?.cancel();
       session.abortController?.abort();
+      cleanupSessionCheckpoint(session);
       signalingRef.current?.send({
         type: 'transfer-cancel',
         to: session.peerId,
@@ -946,6 +1175,17 @@ export default function App() {
       sessionsRef.current.delete(transferId);
     }
     updateTransfer(transferId, { status: 'cancelled' });
+  };
+
+  const handleManualResume = (transferId: string) => {
+    const session = sessionsRef.current.get(transferId);
+    if (!session || session.direction !== 'send' || !session.paused) return;
+    session.resuming = false;
+    if (triggerResumeRequest(transferId)) {
+      showToast('Đang thử truyền tiếp...');
+    } else {
+      showToast('Chưa kết nối lại được với thiết bị nhận');
+    }
   };
 
   const handleDismissTransfer = (transferId: string) => {
@@ -972,7 +1212,8 @@ export default function App() {
         const isActive =
           item.status === 'waiting' ||
           item.status === 'connecting' ||
-          item.status === 'transferring';
+          item.status === 'transferring' ||
+          item.status === 'paused';
         if (isActive) {
           keep.push(item);
         } else {
@@ -1260,6 +1501,7 @@ export default function App() {
       <TransferList
         transfers={transfers}
         onCancel={handleCancelTransfer}
+        onResume={handleManualResume}
         onDismissItem={handleDismissTransfer}
         onClearFinished={handleClearFinished}
       />

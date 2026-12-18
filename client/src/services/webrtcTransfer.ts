@@ -1,6 +1,11 @@
 import type { DownloadedFileLink, FileMeta } from '../types';
 import { SpeedTracker } from '../utils/format';
-import { createFileReceiveSink, type FileReceiveSink } from './opfsStorage';
+import {
+  createFileReceiveSink,
+  deleteOpfsTempFile,
+  type FileReceiveSink,
+  type ResumeSinkOptions
+} from './opfsStorage';
 import type { SignalingClient } from './signalingClient';
 
 const MAX_CHUNK_SIZE = 64 * 1024;
@@ -117,10 +122,33 @@ export interface TransferProgress {
   currentFileIndex: number;
 }
 
+export interface SendResumeOptions {
+  startFileIndex: number;
+  startFileOffset: number;
+}
+
+export interface PartialTransferCheckpoint {
+  completedFileIndices: number[];
+  currentFileIndex: number;
+  currentFileOffset: number;
+  opfsFileName?: string;
+  memoryParts?: BlobPart[];
+}
+
 export class WebRtcFallbackError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'WebRtcFallbackError';
+  }
+}
+
+export class WebRtcInterruptedError extends Error {
+  readonly checkpoint?: PartialTransferCheckpoint;
+
+  constructor(message: string, checkpoint?: PartialTransferCheckpoint) {
+    super(message);
+    this.name = 'WebRtcInterruptedError';
+    this.checkpoint = checkpoint;
   }
 }
 
@@ -164,6 +192,7 @@ export class WebRtcTransferSession {
   private remoteDescriptionSet = false;
   private cancelled = false;
   private closed = false;
+  private pausedForResume = false;
   private cancelActiveWait: ((err: Error) => void) | null = null;
   private activeSinks = new Set<FileReceiveSink>();
   private completedCleanly = false;
@@ -231,9 +260,16 @@ export class WebRtcTransferSession {
 
   async sendFiles(
     files: File[],
-    onProgress: (progress: TransferProgress) => void
+    onProgress: (progress: TransferProgress) => void,
+    resumeOptions?: SendResumeOptions
   ): Promise<void> {
-    const channelCount = getChannelCount(files);
+    const startFileIndex = resumeOptions
+      ? Math.max(0, Math.min(files.length, resumeOptions.startFileIndex))
+      : 0;
+    const startFileOffset = resumeOptions ? Math.max(0, resumeOptions.startFileOffset) : 0;
+
+    const remainingFiles = files.slice(startFileIndex);
+    const channelCount = getChannelCount(remainingFiles);
     const highWaterMark = Math.max(
       512 * 1024,
       Math.min(SINGLE_CHANNEL_MAX_HIGH_WATER, Math.floor(TOTAL_HIGH_WATER_MARK / channelCount))
@@ -315,8 +351,18 @@ export class WebRtcTransferSession {
     let chunkSize = negotiateChunkSize(this.pc.sctp?.maxMessageSize);
     const speedTracker = new SpeedTracker();
     const sentPerFile = new Array<number>(files.length).fill(0);
-    let lastEmit = 0;
+    for (let k = 0; k < startFileIndex; k += 1) {
+      sentPerFile[k] = files[k].size;
+    }
+    if (startFileIndex < files.length && startFileOffset > 0) {
+      sentPerFile[startFileIndex] = Math.min(files[startFileIndex].size, startFileOffset);
+    }
+    const initialSent = sentPerFile.reduce((sum, v) => sum + v, 0);
+    if (initialSent > 0) {
+      speedTracker.push(initialSent);
+    }
 
+    let lastEmit = 0;
     const emitProgress = (fileIndex: number, force = false) => {
       const now = performance.now();
       const totalSent = sentPerFile.reduce((sum, v) => sum + v, 0);
@@ -329,6 +375,10 @@ export class WebRtcTransferSession {
         currentFileIndex: fileIndex
       });
     };
+
+    if (initialSent > 0 && startFileIndex < files.length) {
+      emitProgress(startFileIndex, true);
+    }
 
     const waitForBufferDrain = (dc: RTCDataChannel, targetAmount = lowWaterMark): Promise<void> => {
       if (dc.bufferedAmount <= targetAmount) return Promise.resolve();
@@ -351,10 +401,12 @@ export class WebRtcTransferSession {
         };
 
         const check = () => {
-          if (this.cancelled || dc.readyState !== 'open') {
-            finish(
-              new Error(this.cancelled ? 'Transfer cancelled' : 'Data channel closed while sending')
-            );
+          if (this.cancelled) {
+            finish(new Error('Transfer cancelled'));
+            return;
+          }
+          if (dc.readyState !== 'open') {
+            finish(new WebRtcInterruptedError('Kết nối tạm gián đoạn'));
             return;
           }
           if (dc.bufferedAmount <= targetAmount) {
@@ -363,8 +415,17 @@ export class WebRtcTransferSession {
         };
 
         const onClose = () =>
-          finish(new Error(this.cancelled ? 'Transfer cancelled' : 'Data channel closed while sending'));
-        const onError = () => finish(new Error('Data channel error while sending'));
+          finish(
+            this.cancelled
+              ? new Error('Transfer cancelled')
+              : new WebRtcInterruptedError('Kết nối tạm gián đoạn')
+          );
+        const onError = () =>
+          finish(
+            this.cancelled
+              ? new Error('Transfer cancelled')
+              : new WebRtcInterruptedError('Kết nối tạm gián đoạn')
+          );
 
         dc.addEventListener('bufferedamountlow', check);
         dc.addEventListener('close', onClose);
@@ -378,16 +439,22 @@ export class WebRtcTransferSession {
       if (dc.bufferedAmount > highWaterMark) {
         await waitForBufferDrain(dc, lowWaterMark);
       }
-      if (this.cancelled || dc.readyState !== 'open') {
+      if (this.cancelled) {
         throw new Error('Transfer cancelled');
+      }
+      if (dc.readyState !== 'open') {
+        throw new WebRtcInterruptedError('Kết nối tạm gián đoạn');
       }
 
       try {
         dc.send(buf);
       } catch {
         await waitForBufferDrain(dc, lowWaterMark);
-        if (this.cancelled || dc.readyState !== 'open') {
+        if (this.cancelled) {
           throw new Error('Transfer cancelled');
+        }
+        if (dc.readyState !== 'open') {
+          throw new WebRtcInterruptedError('Kết nối tạm gián đoạn');
         }
         if (buf.byteLength > MIN_CHUNK_SIZE) {
           chunkSize = MIN_CHUNK_SIZE;
@@ -395,8 +462,11 @@ export class WebRtcTransferSession {
             if (dc.bufferedAmount > highWaterMark) {
               await waitForBufferDrain(dc, lowWaterMark);
             }
-            if (this.cancelled || dc.readyState !== 'open') {
+            if (this.cancelled) {
               throw new Error('Transfer cancelled');
+            }
+            if (dc.readyState !== 'open') {
+              throw new WebRtcInterruptedError('Kết nối tạm gián đoạn');
             }
             const subEnd = Math.min(subOffset + MIN_CHUNK_SIZE, buf.byteLength);
             dc.send(buf.slice(subOffset, subEnd));
@@ -438,7 +508,7 @@ export class WebRtcTransferSession {
       };
     }
 
-    let fileCursor = 0;
+    let fileCursor = startFileIndex;
     const sendLane = async (dc: RTCDataChannel) => {
       while (!this.cancelled) {
         const i = fileCursor;
@@ -446,31 +516,40 @@ export class WebRtcTransferSession {
         if (i >= files.length) break;
 
         const file = files[i];
+        const resumeOffset =
+          i === startFileIndex ? Math.min(file.size, startFileOffset) : 0;
+
         dc.send(
           JSON.stringify({
             type: 'file-start',
             index: i,
             name: file.name,
             size: file.size,
-            mimeType: file.type || 'application/octet-stream'
+            mimeType: file.type || 'application/octet-stream',
+            ...(resumeOffset > 0 ? { resumeOffset } : {})
           })
         );
 
-        let reader: ReturnType<ReturnType<File['stream']>['getReader']> | null = null;
-        if (file.size > 0 && typeof file.stream === 'function') {
+        const sourceBlob: Blob = resumeOffset > 0 ? file.slice(resumeOffset) : file;
+
+        let reader: ReturnType<ReturnType<Blob['stream']>['getReader']> | null = null;
+        if (sourceBlob.size > 0 && typeof sourceBlob.stream === 'function') {
           try {
-            reader = file.stream().getReader();
+            reader = sourceBlob.stream().getReader();
           } catch {
             reader = null;
           }
         }
 
         if (reader) {
-          let offset = 0;
+          let offset = resumeOffset;
           try {
             while (true) {
-              if (this.cancelled || dc.readyState !== 'open') {
+              if (this.cancelled) {
                 throw new Error('Transfer cancelled');
+              }
+              if (dc.readyState !== 'open') {
+                throw new WebRtcInterruptedError('Kết nối tạm gián đoạn');
               }
               const { done, value } = await reader.read();
               if (done) break;
@@ -494,22 +573,25 @@ export class WebRtcTransferSession {
           } finally {
             reader.releaseLock();
           }
-        } else if (file.size > 0) {
-          let offset = 0;
-          let nextSlabPromise: Promise<ArrayBuffer> | null = file
-            .slice(0, Math.min(file.size, READ_SLAB_BYTES))
+        } else if (sourceBlob.size > 0) {
+          let offset = resumeOffset;
+          let nextSlabPromise: Promise<ArrayBuffer> | null = sourceBlob
+            .slice(0, Math.min(sourceBlob.size, READ_SLAB_BYTES))
             .arrayBuffer();
 
           while (offset < file.size && nextSlabPromise) {
-            if (this.cancelled || dc.readyState !== 'open') {
+            if (this.cancelled) {
               throw new Error('Transfer cancelled');
             }
+            if (dc.readyState !== 'open') {
+              throw new WebRtcInterruptedError('Kết nối tạm gián đoạn');
+            }
             const slab: ArrayBuffer = await nextSlabPromise;
-            const nextSlabOffset: number = offset + slab.byteLength;
+            const consumedInSource = offset - resumeOffset + slab.byteLength;
             nextSlabPromise =
-              nextSlabOffset < file.size
-                ? file
-                    .slice(nextSlabOffset, Math.min(file.size, nextSlabOffset + READ_SLAB_BYTES))
+              consumedInSource < sourceBlob.size
+                ? sourceBlob
+                    .slice(consumedInSource, Math.min(sourceBlob.size, consumedInSource + READ_SLAB_BYTES))
                     .arrayBuffer()
                 : null;
 
@@ -530,6 +612,13 @@ export class WebRtcTransferSession {
           }
         }
 
+        if (this.cancelled) {
+          throw new Error('Transfer cancelled');
+        }
+        if (dc.readyState !== 'open') {
+          throw new WebRtcInterruptedError('Kết nối tạm gián đoạn');
+        }
+
         dc.send(JSON.stringify({ type: 'file-end', index: i }));
         sentPerFile[i] = file.size;
         emitProgress(i, true);
@@ -545,6 +634,9 @@ export class WebRtcTransferSession {
     }
 
     const controlChannel = channels[0];
+    if (controlChannel.readyState !== 'open') {
+      throw new WebRtcInterruptedError('Kết nối tạm gián đoạn');
+    }
     controlChannel.send(JSON.stringify({ type: 'batch-done', totalFiles: files.length }));
     await waitForBufferDrain(controlChannel, 0);
 
@@ -571,21 +663,38 @@ export class WebRtcTransferSession {
     offerSdp: RTCSessionDescriptionInit,
     expectedFiles: FileMeta[],
     onProgress: (progress: TransferProgress) => void,
-    onFileReady: (file: DownloadedFileLink) => void
+    onFileReady: (file: DownloadedFileLink) => void,
+    resumeCheckpoint?: PartialTransferCheckpoint
   ): Promise<void> {
     const completionPromise = new Promise<void>((resolve, reject) => {
       let settled = false;
+      let dataFlowStarted = false;
+      let activeCheckpoint: PartialTransferCheckpoint | undefined = resumeCheckpoint;
+      const completedFileIndices = new Set<number>(resumeCheckpoint?.completedFileIndices ?? []);
+      let completedFilesCount = completedFileIndices.size;
+      let expectedTotalFiles = expectedFiles.length;
+
       let totalReceived = 0;
+      for (const idx of completedFileIndices) {
+        totalReceived += expectedFiles[idx]?.size ?? 0;
+      }
+      if (resumeCheckpoint && resumeCheckpoint.currentFileOffset > 0) {
+        totalReceived += resumeCheckpoint.currentFileOffset;
+      }
+
       let lastEmit = 0;
       const speedTracker = new SpeedTracker();
-      let completedFilesCount = 0;
-      let expectedTotalFiles = expectedFiles.length;
+      if (totalReceived > 0) {
+        speedTracker.push(totalReceived);
+      }
+
       let batchDoneSignaled = false;
       let batchDoneChannel: RTCDataChannel | null = null;
       let inFlightFinalizations = 0;
       let nextDownloadAt = 0;
       let connectTimer: number | null = null;
       let onCancelWait: ((err: Error) => void) | null = null;
+      const openLanes = new Set<LaneReceiveState>();
 
       const clearConnectTimer = () => {
         if (connectTimer !== null) {
@@ -601,8 +710,80 @@ export class WebRtcTransferSession {
         if (settled) return;
         settled = true;
         clearConnectTimer();
+        if (activeCheckpoint?.opfsFileName) {
+          void deleteOpfsTempFile(activeCheckpoint.opfsFileName);
+          activeCheckpoint = undefined;
+        }
         this.abortAllSinks();
         reject(err);
+      };
+
+      const pauseAndInterrupt = () => {
+        if (settled) return;
+        settled = true;
+        this.pausedForResume = true;
+        clearConnectTimer();
+
+        void (async () => {
+          try {
+            const lanes = Array.from(openLanes);
+            openLanes.clear();
+            lanes.sort((a, b) => b.offset - a.offset);
+            const primaryLane = lanes[0];
+
+            for (const other of lanes.slice(1)) {
+              try {
+                const otherSink = await other.sinkPromise;
+                this.activeSinks.delete(otherSink);
+                await otherSink.abort();
+              } catch {
+                // ignore
+              }
+            }
+
+            let checkpoint: PartialTransferCheckpoint;
+            if (primaryLane) {
+              const sink = await primaryLane.sinkPromise;
+              const flushed = primaryLane.earlyChunks.splice(0);
+              for (const item of flushed) {
+                sink.writeAt(item.offset, item.buffer);
+              }
+              const pausedState = await sink.pause();
+              this.activeSinks.delete(sink);
+              if (pausedState.receivedBytes === 0 && pausedState.opfsFileName) {
+                void deleteOpfsTempFile(pausedState.opfsFileName);
+              }
+
+              checkpoint = {
+                completedFileIndices: Array.from(completedFileIndices).sort((a, b) => a - b),
+                currentFileIndex: primaryLane.index,
+                currentFileOffset: pausedState.receivedBytes,
+                opfsFileName: pausedState.receivedBytes > 0 ? pausedState.opfsFileName : undefined,
+                memoryParts: pausedState.memoryParts
+              };
+            } else if (activeCheckpoint) {
+              checkpoint = activeCheckpoint;
+            } else {
+              let nextIdx = 0;
+              while (nextIdx < expectedTotalFiles && completedFileIndices.has(nextIdx)) {
+                nextIdx += 1;
+              }
+              checkpoint = {
+                completedFileIndices: Array.from(completedFileIndices).sort((a, b) => a - b),
+                currentFileIndex: nextIdx,
+                currentFileOffset: 0
+              };
+            }
+
+            this.close();
+            reject(new WebRtcInterruptedError('Kết nối tạm gián đoạn', checkpoint));
+          } catch {
+            this.pausedForResume = false;
+            this.abortAllSinks();
+            this.close();
+            reject(new WebRtcInterruptedError('Kết nối tạm gián đoạn', activeCheckpoint));
+          }
+        })();
       };
 
       const scheduleDownload = (url: string, fileName: string) => {
@@ -663,10 +844,11 @@ export class WebRtcTransferSession {
         size: number,
         mimeType: string,
         getEarlyChunks: () => BufferedChunk[],
-        onReady: (sink: FileReceiveSink) => void
+        onReady: (sink: FileReceiveSink) => void,
+        resumeFrom?: ResumeSinkOptions
       ): Promise<FileReceiveSink> =>
-        createFileReceiveSink(size, mimeType).then((sink) => {
-          if (this.cancelled || this.closed || settled) {
+        createFileReceiveSink(size, mimeType, resumeFrom).then((sink) => {
+          if (this.cancelled || this.closed || (settled && !this.pausedForResume)) {
             void sink.abort();
             return sink;
           }
@@ -696,6 +878,7 @@ export class WebRtcTransferSession {
 
       this.pc.ondatachannel = (event) => {
         clearConnectTimer();
+        dataFlowStarted = true;
         const dc = event.channel;
         dc.binaryType = 'arraybuffer';
         this.dcs.push(dc);
@@ -714,6 +897,7 @@ export class WebRtcTransferSession {
                 size?: number;
                 mimeType?: string;
                 totalFiles?: number;
+                resumeOffset?: number;
               };
 
               if (ctrl.type === 'file-start') {
@@ -724,36 +908,66 @@ export class WebRtcTransferSession {
                 const mimeType =
                   ctrl.mimeType || fallbackMeta?.type || 'application/octet-stream';
 
+                let resumeFrom: ResumeSinkOptions | undefined;
+                let initialOffset = 0;
+
+                if (
+                  activeCheckpoint &&
+                  idx === activeCheckpoint.currentFileIndex &&
+                  typeof ctrl.resumeOffset === 'number' &&
+                  ctrl.resumeOffset > 0 &&
+                  ctrl.resumeOffset === activeCheckpoint.currentFileOffset
+                ) {
+                  resumeFrom = {
+                    offset: activeCheckpoint.currentFileOffset,
+                    opfsFileName: activeCheckpoint.opfsFileName,
+                    memoryParts: activeCheckpoint.memoryParts
+                  };
+                  initialOffset = activeCheckpoint.currentFileOffset;
+                  activeCheckpoint = undefined;
+                } else if (activeCheckpoint && idx === activeCheckpoint.currentFileIndex) {
+                  if (activeCheckpoint.opfsFileName) {
+                    void deleteOpfsTempFile(activeCheckpoint.opfsFileName);
+                  }
+                  totalReceived = Math.max(0, totalReceived - activeCheckpoint.currentFileOffset);
+                  activeCheckpoint = undefined;
+                }
+
                 const nextLane: LaneReceiveState = {
                   index: idx,
                   name,
                   size,
                   mimeType,
-                  offset: 0,
+                  offset: initialOffset,
                   sink: null,
                   sinkPromise: Promise.resolve(null as unknown as FileReceiveSink),
                   earlyChunks: []
                 };
+                openLanes.add(nextLane);
                 nextLane.sinkPromise = openSinkForMeta(
                   size,
                   mimeType,
                   () => nextLane.earlyChunks,
                   (sink) => {
                     nextLane.sink = sink;
-                  }
+                  },
+                  resumeFrom
                 );
                 laneState = nextLane;
                 emitProgress(idx, true);
               } else if (ctrl.type === 'file-end' && laneState) {
                 const finishedLane = laneState;
                 laneState = null;
+                openLanes.delete(finishedLane);
                 inFlightFinalizations += 1;
 
                 void (async () => {
                   try {
                     const sink = await finishedLane.sinkPromise;
                     if (this.cancelled || this.closed || settled) {
-                      await sink.abort();
+                      if (!this.pausedForResume) {
+                        await sink.abort();
+                      }
                       return;
                     }
                     const flushed = finishedLane.earlyChunks.splice(0);
@@ -770,7 +984,8 @@ export class WebRtcTransferSession {
                       url: finalized.url,
                       opfsFileName: finalized.opfsFileName
                     });
-                    completedFilesCount += 1;
+                    completedFileIndices.add(finishedLane.index);
+                    completedFilesCount = completedFileIndices.size;
                     emitProgress(finishedLane.index, true);
                   } catch (err) {
                     failTransfer(
@@ -815,6 +1030,8 @@ export class WebRtcTransferSession {
           if (this.completedCleanly || settled) return;
           if (this.cancelled) {
             failTransfer(new Error('Transfer cancelled'));
+          } else if (dataFlowStarted) {
+            pauseAndInterrupt();
           } else {
             failTransfer(new Error('Sender disconnected before finishing transfer'));
           }
@@ -827,6 +1044,10 @@ export class WebRtcTransferSession {
             failTransfer(new Error('Transfer cancelled'));
             return;
           }
+          if (dataFlowStarted) {
+            pauseAndInterrupt();
+            return;
+          }
           const detail = (errEvent as { error?: { message?: string } }).error?.message;
           failTransfer(
             new Error(detail ? `WebRTC receive error: ${detail}` : 'WebRTC receive error')
@@ -836,7 +1057,11 @@ export class WebRtcTransferSession {
 
       this.pc.onconnectionstatechange = () => {
         if (this.pc.connectionState === 'failed' && !this.completedCleanly && !settled) {
-          failTransfer(new WebRtcFallbackError('WebRTC ICE connection failed'));
+          if (dataFlowStarted && !this.cancelled) {
+            pauseAndInterrupt();
+          } else {
+            failTransfer(new WebRtcFallbackError('WebRTC ICE connection failed'));
+          }
         }
       };
     });
@@ -867,6 +1092,7 @@ export class WebRtcTransferSession {
 
   cancel(): void {
     this.cancelled = true;
+    this.pausedForResume = false;
     this.abortAllSinks();
     const cancelWait = this.cancelActiveWait;
     this.cancelActiveWait = null;
@@ -879,7 +1105,7 @@ export class WebRtcTransferSession {
     this.closed = true;
     this.cancelActiveWait = null;
     this.pendingCandidates = [];
-    if (!this.completedCleanly) {
+    if (!this.completedCleanly && !this.pausedForResume) {
       this.abortAllSinks();
     }
     for (const dc of this.dcs) {

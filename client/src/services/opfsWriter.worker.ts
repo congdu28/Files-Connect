@@ -1,5 +1,6 @@
 interface SyncAccessHandleLike {
   write(buffer: ArrayBufferView, options?: { at?: number }): number;
+  getSize(): number;
   truncate(newSize: number): void;
   flush(): void;
   close(): void;
@@ -26,12 +27,17 @@ type WorkerRequest =
       op: 'open';
       dirName: string;
       fileName: string;
+      resumeOffset?: number;
     }
   | {
       id: number;
       op: 'write';
       offset: number;
       buffer: ArrayBuffer;
+    }
+  | {
+      id: number;
+      op: 'pause';
     }
   | {
       id: number;
@@ -45,6 +51,7 @@ type WorkerRequest =
 interface WorkerResponse {
   id: number;
   ok: boolean;
+  size?: number;
   error?: string;
 }
 
@@ -116,7 +123,18 @@ workerSelf.onmessage = (event: MessageEvent<WorkerRequest>) => {
           return;
         }
         const handle = await fileHandle.createSyncAccessHandle();
-        handle.truncate(0);
+        const resumeOffset = typeof msg.resumeOffset === 'number' ? msg.resumeOffset : 0;
+        if (resumeOffset > 0) {
+          const existingSize = handle.getSize();
+          if (existingSize < resumeOffset) {
+            handle.close();
+            workerSelf.postMessage({ id: msg.id, ok: false, error: 'resume-size-mismatch' });
+            return;
+          }
+          handle.truncate(resumeOffset);
+        } else {
+          handle.truncate(0);
+        }
         activeDir = dir;
         activeFileName = msg.fileName;
         syncHandle = handle;
@@ -125,6 +143,44 @@ workerSelf.onmessage = (event: MessageEvent<WorkerRequest>) => {
         await cleanupEntry();
         const detail = err instanceof Error ? err.message : 'no-sync-handle';
         workerSelf.postMessage({ id: msg.id, ok: false, error: detail });
+      }
+    })();
+    return;
+  }
+
+  if (msg.op === 'pause') {
+    void (async () => {
+      if (writeError) {
+        const err = writeError;
+        await cleanupEntry();
+        workerSelf.postMessage({ id: msg.id, ok: false, error: err });
+        return;
+      }
+      const handle = syncHandle;
+      syncHandle = null;
+      activeDir = null;
+      activeFileName = null;
+      try {
+        let size = 0;
+        if (handle) {
+          handle.flush();
+          size = handle.getSize();
+          handle.close();
+        }
+        workerSelf.postMessage({ id: msg.id, ok: true, size });
+      } catch (err) {
+        if (handle) {
+          try {
+            handle.close();
+          } catch {
+            // ignore
+          }
+        }
+        workerSelf.postMessage({
+          id: msg.id,
+          ok: false,
+          error: err instanceof Error ? err.message : 'OPFS pause failed'
+        });
       }
     })();
     return;

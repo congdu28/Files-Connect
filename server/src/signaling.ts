@@ -48,6 +48,8 @@ const RELAYED_SIGNAL_TYPES = new Set([
   'transfer-accept',
   'transfer-reject',
   'transfer-cancel',
+  'transfer-resume-request',
+  'transfer-resume-ready',
   'transport-fallback',
   'rtc-offer',
   'rtc-answer',
@@ -56,7 +58,11 @@ const RELAYED_SIGNAL_TYPES = new Set([
   'text-ack'
 ]);
 
-const QUEUEABLE_AWAY_SIGNAL_TYPES = new Set(['text-offer', 'transfer-offer']);
+const QUEUEABLE_AWAY_SIGNAL_TYPES = new Set([
+  'text-offer',
+  'transfer-offer',
+  'transfer-resume-request'
+]);
 
 const ROOM_CODE_RE = /^[A-Z0-9]{4,12}$/;
 const CLIENT_ID_RE = /^[a-zA-Z0-9_-]{16,64}$/;
@@ -187,11 +193,33 @@ function sanitizeRelayedMessage(
 
     case 'transfer-reject':
     case 'transfer-cancel':
+    case 'transfer-resume-request':
       return {
         type,
         from: senderId,
         transferId
       };
+
+    case 'transfer-resume-ready': {
+      const resumeIndex = Number(msg.resumeIndex);
+      const resumeOffset = Number(msg.resumeOffset);
+      if (
+        !Number.isInteger(resumeIndex) ||
+        resumeIndex < 0 ||
+        resumeIndex >= 200 ||
+        !Number.isFinite(resumeOffset) ||
+        resumeOffset < 0
+      ) {
+        return null;
+      }
+      return {
+        type,
+        from: senderId,
+        transferId,
+        resumeIndex,
+        resumeOffset: Math.floor(resumeOffset)
+      };
+    }
 
     case 'rtc-offer':
     case 'rtc-answer': {
@@ -766,7 +794,11 @@ export function attachSignaling(
         if (target.status === 'away') {
           if (type === 'transfer-cancel' && typeof forwarded.transferId === 'string') {
             target.queuedSignals = target.queuedSignals.filter(
-              (q) => !(q.type === 'transfer-offer' && q.transferId === forwarded.transferId)
+              (q) =>
+                !(
+                  (q.type === 'transfer-offer' || q.type === 'transfer-resume-request') &&
+                  q.transferId === forwarded.transferId
+                )
             );
             return;
           }

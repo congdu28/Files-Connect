@@ -555,6 +555,15 @@ export function RadarStage({
                     }
                     speedDirection = latestTransfer.direction;
                     speedText = formatSpeed(latestTransfer.speedBps);
+                  } else if (latestTransfer.status === 'paused') {
+                    ringProgress =
+                      latestTransfer.totalBytes > 0
+                        ? Math.min(1, latestTransfer.transferredBytes / latestTransfer.totalBytes)
+                        : 0.2;
+                    const pct = Math.round(ringProgress * 100);
+                    nodeStateClass = 'peer-node--paused';
+                    liveLabel = `Tạm dừng ${pct}%`;
+                    liveToneClass = 'peer-live-status--warn';
                   } else if (latestTransfer.status === 'completed' && !isAway) {
                     ringProgress = 1;
                     isCompleted = true;

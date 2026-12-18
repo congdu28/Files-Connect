@@ -32,6 +32,7 @@ export type TransferStatus =
   | 'waiting'
   | 'connecting'
   | 'transferring'
+  | 'paused'
   | 'completed'
   | 'rejected'
   | 'cancelled'
@@ -125,6 +126,14 @@ export type ServerSignalMessage =
     }
   | { type: 'transfer-reject'; from: string; transferId: string }
   | { type: 'transfer-cancel'; from: string; transferId: string }
+  | { type: 'transfer-resume-request'; from: string; transferId: string }
+  | {
+      type: 'transfer-resume-ready';
+      from: string;
+      transferId: string;
+      resumeIndex: number;
+      resumeOffset: number;
+    }
   | {
       type: 'transport-fallback';
       from: string;

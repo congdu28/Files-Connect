@@ -1312,6 +1312,10 @@ textarea {
   stroke: var(--ok);
 }
 
+.peer-node--paused .peer-ring-fill {
+  stroke: var(--warn);
+}
+
 .peer-node--error .peer-ring-fill {
   stroke: var(--err);
 }
@@ -1493,6 +1497,10 @@ textarea {
 
 .peer-live-status--ok {
   color: var(--ok);
+}
+
+.peer-live-status--warn {
+  color: var(--warn);
 }
 
 .peer-live-status--err {
@@ -2073,9 +2081,31 @@ textarea {
   background: var(--ok);
 }
 
+.transfer-card--paused .progress-fill {
+  background: var(--warn);
+}
+
 .transfer-card--error .progress-fill,
 .transfer-card--rejected .progress-fill {
   background: var(--err);
+}
+
+.btn-resume-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 0.5px solid rgba(245, 158, 11, 0.38);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-resume-chip:hover {
+  filter: brightness(1.06);
 }
 
 .transfer-bottom {
