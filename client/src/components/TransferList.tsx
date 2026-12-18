@@ -53,12 +53,14 @@ export function TransferList({
 }: TransferListProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
+  const [confirmingItemId, setConfirmingItemId] = useState<string | null>(null);
   const prevCountRef = useRef(0);
 
   useEffect(() => {
     if (transfers.length > prevCountRef.current) {
       setCollapsed(false);
       setConfirmingClear(false);
+      setConfirmingItemId(null);
     }
     prevCountRef.current = transfers.length;
   }, [transfers.length]);
@@ -82,6 +84,16 @@ export function TransferList({
       setConfirmingClear(false);
     }
   }, [collapsed, finishedCount]);
+
+  useEffect(() => {
+    if (!confirmingItemId) return;
+    if (collapsed || !transfers.some((t) => t.id === confirmingItemId)) {
+      setConfirmingItemId(null);
+      return;
+    }
+    const timer = window.setTimeout(() => setConfirmingItemId(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [confirmingItemId, collapsed, transfers]);
 
   if (transfers.length === 0) return null;
 
@@ -198,27 +210,17 @@ export function TransferList({
                       <span className="transport-badge">
                         {item.transport === 'webrtc' ? 'P2P' : 'LAN'}
                       </span>
-                      {isActive ? (
-                        <button
-                          type="button"
-                          className="icon-btn icon-btn--xs"
-                          onClick={() => onCancel(item.id)}
-                          aria-label="Hủy truyền"
-                          title="Hủy truyền"
-                        >
-                          <X size={13} />
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="icon-btn icon-btn--xs"
-                          onClick={() => onDismissItem(item.id)}
-                          aria-label="Xóa mục này"
-                          title="Xóa mục này"
-                        >
-                          <X size={13} />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className="icon-btn icon-btn--xs"
+                        onClick={() =>
+                          setConfirmingItemId((prev) => (prev === item.id ? null : item.id))
+                        }
+                        aria-label={isActive ? 'Hủy truyền' : 'Xóa mục này'}
+                        title={isActive ? 'Hủy truyền' : 'Xóa mục này'}
+                      >
+                        <X size={13} />
+                      </button>
                     </div>
                   </div>
 
@@ -276,6 +278,37 @@ export function TransferList({
                           <span>{dl.name}</span>
                         </button>
                       ))}
+                    </div>
+                  )}
+
+                  {confirmingItemId === item.id && (
+                    <div className="transfer-item-confirm">
+                      <span className="transfer-confirm-label">
+                        {isActive ? 'Hủy tiến trình này?' : 'Xóa mục này?'}
+                      </span>
+                      <div className="transfer-confirm-actions">
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-xs"
+                          onClick={() => setConfirmingItemId(null)}
+                        >
+                          Không
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger-solid btn-xs"
+                          onClick={() => {
+                            setConfirmingItemId(null);
+                            if (isActive) {
+                              onCancel(item.id);
+                            } else {
+                              onDismissItem(item.id);
+                            }
+                          }}
+                        >
+                          {isActive ? 'Hủy truyền' : 'Xóa'}
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

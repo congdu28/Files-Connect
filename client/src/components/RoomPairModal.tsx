@@ -122,7 +122,6 @@ export function RoomPairModal({
                 autoComplete="off"
                 spellCheck={false}
                 onChange={(e) => setRoomInput(e.target.value)}
-                autoFocus
               />
               <button
                 type="submit"

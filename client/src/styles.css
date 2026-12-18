@@ -1955,6 +1955,24 @@ textarea {
   animation: fadeSlideUp 0.18s var(--spring);
 }
 
+.transfer-item-confirm {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 0.5px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  animation: fadeSlideUp 0.18s var(--spring);
+}
+
+.btn-xs {
+  padding: 4px 10px;
+  min-height: 28px;
+  font-size: 0.76rem;
+}
+
 .transfer-confirm-label {
   font-size: 0.82rem;
   font-weight: 600;
