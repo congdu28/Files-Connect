@@ -2490,11 +2490,10 @@ textarea {
 
 .active-room-box {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: stretch;
   gap: 10px;
-  flex-wrap: wrap;
-  padding: 10px 12px;
+  padding: 12px;
   border-radius: 14px;
   background: var(--accent-soft);
   border: 1px solid var(--border-strong);
@@ -2521,8 +2520,22 @@ textarea {
 }
 
 .room-actions-inline {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.room-actions-inline .btn {
+  width: 100%;
+  padding: 7px 10px;
+  white-space: nowrap;
   gap: 6px;
+  min-width: 0;
+}
+
+.room-actions-inline .btn svg {
+  flex-shrink: 0;
 }
 
 .join-room-form {
@@ -3034,22 +3047,20 @@ textarea {
     font-size: 0.82rem;
   }
 
-  .active-room-box {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .room-actions-inline {
-    flex-wrap: wrap;
-  }
-
-  .room-actions-inline .btn {
-    flex: 1;
-  }
-
   .app-footer-inner {
     font-size: 0.74rem;
     padding: 5px 12px;
+  }
+}
+
+@media (max-width: 420px) {
+  .room-actions-inline {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .room-actions-inline .btn-danger-soft {
+    grid-column: 1 / -1;
   }
 }
 

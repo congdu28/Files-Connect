@@ -165,20 +165,27 @@ export function RoomPairModal({
                     type="button"
                     className="btn btn-secondary btn-sm"
                     onClick={handleCreateRandomRoom}
+                    title="Tạo mã phòng ngẫu nhiên mới"
                   >
-                    <Shuffle size={13} />
-                    <span>Mã ngẫu nhiên</span>
+                    <Shuffle size={14} />
+                    <span>Đổi mã</span>
                   </button>
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenQr}>
-                    <QrCode size={13} />
-                    <span>Xem mã QR</span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={onOpenQr}
+                    title="Hiển thị mã QR của phòng này"
+                  >
+                    <QrCode size={14} />
+                    <span>Mã QR</span>
                   </button>
                   <button
                     type="button"
                     className="btn btn-danger-soft btn-sm"
                     onClick={onLeaveRoom}
+                    title="Rời phòng hiện tại"
                   >
-                    <LogOut size={13} />
+                    <LogOut size={14} />
                     <span>Rời phòng</span>
                   </button>
                 </div>
