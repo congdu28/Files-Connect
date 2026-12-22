@@ -65,6 +65,10 @@ const QUEUEABLE_AWAY_SIGNAL_TYPES = new Set([
 ]);
 
 const ROOM_CODE_RE = /^[A-Z0-9][A-Z0-9_-]{1,23}$/;
+const AUTO_ROOM_PREFIX = 'P';
+const AUTO_ROOM_MIN = 100;
+const AUTO_ROOM_MAX = 999;
+const AUTO_ROOM_SPAN = AUTO_ROOM_MAX - AUTO_ROOM_MIN + 1;
 const CLIENT_ID_RE = /^[a-zA-Z0-9_-]{16,64}$/;
 const TRANSFER_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 const ALLOWED_WS_PATHS = new Set(['/ws', '/api/ws', '/api/index']);
@@ -284,6 +288,28 @@ export function attachSignaling(
     maxPayload: MAX_WS_PAYLOAD_BYTES
   });
   const peers = new Map<string, ConnectedPeer>();
+  let nextAutoRoomNumber = AUTO_ROOM_MIN;
+
+  function allocateAutoRoom(excludeRoom: string | null): string | null {
+    const activeRooms = new Set<string>();
+    for (const peer of peers.values()) {
+      if (peer.introduced && peer.customRoom) {
+        activeRooms.add(peer.customRoom);
+      }
+    }
+
+    for (let offset = 0; offset < AUTO_ROOM_SPAN; offset += 1) {
+      const num = AUTO_ROOM_MIN + ((nextAutoRoomNumber - AUTO_ROOM_MIN + offset) % AUTO_ROOM_SPAN);
+      const candidate = `${AUTO_ROOM_PREFIX}${num}`;
+      if (candidate === excludeRoom || activeRooms.has(candidate)) {
+        continue;
+      }
+      nextAutoRoomNumber = num >= AUTO_ROOM_MAX ? AUTO_ROOM_MIN : num + 1;
+      return candidate;
+    }
+
+    return null;
+  }
 
   server.on('upgrade', (req, socket, head) => {
     let pathname = '/';
@@ -742,6 +768,34 @@ export function attachSignaling(
             room: getActiveRoom(activePeer),
             customRoom: activePeer.customRoom,
             peers: getRoomPeers(getActiveRoom(activePeer), activePeer.id)
+          });
+          return;
+        }
+
+        leaveCurrentRoom(activePeer);
+        activePeer.customRoom = nextRoomCode;
+        const newRoom = getActiveRoom(activePeer);
+
+        safeSend(ws, {
+          type: 'room-changed',
+          room: newRoom,
+          customRoom: activePeer.customRoom,
+          peers: getRoomPeers(newRoom, activePeer.id)
+        });
+        broadcastToRoom(
+          newRoom,
+          { type: 'peer-joined', peer: toPublicPeer(activePeer) },
+          activePeer.id
+        );
+        return;
+      }
+
+      if (type === 'create-auto-room') {
+        const nextRoomCode = allocateAutoRoom(activePeer.customRoom);
+        if (!nextRoomCode) {
+          safeSend(ws, {
+            type: 'error',
+            message: 'Hiện không còn mã phòng trống, vui lòng tự nhập tên phòng'
           });
           return;
         }

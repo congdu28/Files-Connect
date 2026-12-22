@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Hash, LogOut, QrCode, Shuffle, Sparkles, X } from 'lucide-react';
 import { copyToClipboard } from '../utils/device';
-import { generateRoomCode, isValidRoomName, normalizeRoomName } from '../utils/format';
+import { isValidRoomName, normalizeRoomName } from '../utils/format';
 
 interface RoomPairModalProps {
   open: boolean;
   customRoom: string | null;
   disableEscape?: boolean;
+  creatingAutoRoom?: boolean;
   onClose: () => void;
   onJoinRoom: (roomCode: string) => void;
+  onCreateAutoRoom: () => void;
   onLeaveRoom: () => void;
   onOpenQr: () => void;
 }
@@ -17,8 +19,10 @@ export function RoomPairModal({
   open,
   customRoom,
   disableEscape = false,
+  creatingAutoRoom = false,
   onClose,
   onJoinRoom,
+  onCreateAutoRoom,
   onLeaveRoom,
   onOpenQr
 }: RoomPairModalProps) {
@@ -61,11 +65,6 @@ export function RoomPairModal({
     }
   };
 
-  const handleCreateRandomRoom = () => {
-    const code = generateRoomCode(6);
-    onJoinRoom(code);
-  };
-
   const handleCopyRoom = async () => {
     if (!customRoom) return;
     const ok = await copyToClipboard(customRoom);
@@ -99,7 +98,7 @@ export function RoomPairModal({
             <div>
               <h3>Tạo hoặc vào phòng</h3>
               <p className="modal-sub">
-                Tự đặt tên phòng dễ nhớ, tạo mã tự động 6 ký tự, hoặc nhập tên phòng từ thiết bị khác.
+                Tự đặt tên phòng dễ nhớ, tạo mã tự động 4 ký tự (VD: P100), hoặc nhập tên phòng từ thiết bị khác.
               </p>
             </div>
           </div>
@@ -118,7 +117,7 @@ export function RoomPairModal({
                 id="room-code-join-input"
                 type="text"
                 className="input-field room-code-input"
-                placeholder="VD: NHOM-1 hoặc AB3K9Z"
+                placeholder="VD: NHOM-1 hoặc P100"
                 value={roomInput}
                 maxLength={32}
                 autoComplete="off"
@@ -166,8 +165,9 @@ export function RoomPairModal({
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
-                    onClick={handleCreateRandomRoom}
-                    title="Tạo mã phòng ngẫu nhiên mới"
+                    onClick={onCreateAutoRoom}
+                    disabled={creatingAutoRoom}
+                    title="Tạo mã phòng tự động kế tiếp"
                   >
                     <Shuffle size={14} />
                     <span>Đổi mã</span>
@@ -196,10 +196,11 @@ export function RoomPairModal({
               <button
                 type="button"
                 className="btn btn-secondary btn-full"
-                onClick={handleCreateRandomRoom}
+                onClick={onCreateAutoRoom}
+                disabled={creatingAutoRoom}
               >
                 <Sparkles size={16} />
-                <span>Tạo mã tự động (6 ký tự)</span>
+                <span>{creatingAutoRoom ? 'Đang tạo phòng...' : 'Tạo mã tự động (VD: P100)'}</span>
               </button>
             )}
           </div>

@@ -132,6 +132,7 @@ export default function App() {
   const [qrOpen, setQrOpen] = useState(false);
   const [roomOpen, setRoomOpen] = useState(false);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
+  const [creatingAutoRoom, setCreatingAutoRoom] = useState(false);
   const [textTargetPeers, setTextTargetPeers] = useState<PeerInfo[]>([]);
   const [textPrefill, setTextPrefill] = useState<string>('');
   const [incomingOffers, setIncomingOffers] = useState<IncomingOffer[]>([]);
@@ -154,6 +155,8 @@ export default function App() {
   const manualScanPendingRef = useRef(false);
   const scanTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const autoRoomPendingRef = useRef(false);
+  const autoRoomTimerRef = useRef<number | null>(null);
 
   peersRef.current = peers;
   transportModeRef.current = transportMode;
@@ -282,6 +285,34 @@ export default function App() {
       toastTimerRef.current = null;
       setToast(null);
     }, 3200);
+  }, []);
+
+  const syncRoomPersistence = useCallback((room: string | null) => {
+    try {
+      if (room) {
+        sessionStorage.setItem(ROOM_SESSION_KEY, room);
+      } else {
+        sessionStorage.removeItem(ROOM_SESSION_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    const url = new URL(window.location.href);
+    if (room) {
+      url.searchParams.set('room', room);
+    } else {
+      url.searchParams.delete('room');
+    }
+    window.history.replaceState({}, '', url.toString());
+  }, []);
+
+  const clearAutoRoomPending = useCallback(() => {
+    autoRoomPendingRef.current = false;
+    setCreatingAutoRoom(false);
+    if (autoRoomTimerRef.current !== null) {
+      window.clearTimeout(autoRoomTimerRef.current);
+      autoRoomTimerRef.current = null;
+    }
   }, []);
 
   const updateTransfer = useCallback((id: string, patch: Partial<TransferItem>) => {
@@ -629,6 +660,9 @@ export default function App() {
 
     const unsubStatus = client.onStatus((isUp) => {
       setConnected(isUp);
+      if (!isUp) {
+        clearAutoRoomPending();
+      }
     });
 
     const unsubMsg = client.onMessage((msg: ServerSignalMessage) => {
@@ -638,6 +672,15 @@ export default function App() {
         case 'peers-sync': {
           setPeers(msg.peers);
           setCustomRoom(msg.customRoom);
+          if (msg.type === 'room-changed') {
+            syncRoomPersistence(msg.customRoom);
+            if (autoRoomPendingRef.current) {
+              clearAutoRoomPending();
+              if (msg.customRoom) {
+                showToast(`Đã tạo phòng ${msg.customRoom}`);
+              }
+            }
+          }
           if (manualScanPendingRef.current && (msg.type === 'peers-sync' || msg.type === 'welcome')) {
             manualScanPendingRef.current = false;
             if (scanTimerRef.current !== null) {
@@ -949,6 +992,9 @@ export default function App() {
           break;
         }
         case 'error': {
+          if (autoRoomPendingRef.current) {
+            clearAutoRoomPending();
+          }
           showToast(msg.message);
           break;
         }
@@ -962,6 +1008,10 @@ export default function App() {
       unsubMsg();
       if (scanTimerRef.current !== null) {
         window.clearTimeout(scanTimerRef.current);
+      }
+      if (autoRoomTimerRef.current !== null) {
+        window.clearTimeout(autoRoomTimerRef.current);
+        autoRoomTimerRef.current = null;
       }
       for (const s of sessionsRef.current.values()) {
         clearSessionTimers(s);
@@ -1266,30 +1316,38 @@ export default function App() {
       showToast('Tên phòng cần 2–24 ký tự (chữ, số, - hoặc _)');
       return;
     }
+    clearAutoRoomPending();
     signalingRef.current?.joinRoom(normalized);
     setCustomRoom(normalized);
-    try {
-      sessionStorage.setItem(ROOM_SESSION_KEY, normalized);
-    } catch {
-      // ignore
-    }
-    const url = new URL(window.location.href);
-    url.searchParams.set('room', normalized);
-    window.history.replaceState({}, '', url.toString());
+    syncRoomPersistence(normalized);
     showToast(`Đã vào phòng ${normalized}`);
   };
 
+  const handleCreateAutoRoom = () => {
+    if (autoRoomPendingRef.current) return;
+    const sent = signalingRef.current?.createAutoRoom() ?? false;
+    if (!sent) {
+      showToast('Chưa kết nối tới máy chủ tín hiệu');
+      return;
+    }
+    autoRoomPendingRef.current = true;
+    setCreatingAutoRoom(true);
+    if (autoRoomTimerRef.current !== null) {
+      window.clearTimeout(autoRoomTimerRef.current);
+    }
+    autoRoomTimerRef.current = window.setTimeout(() => {
+      autoRoomTimerRef.current = null;
+      autoRoomPendingRef.current = false;
+      setCreatingAutoRoom(false);
+      showToast('Không thể tạo phòng lúc này, vui lòng thử lại');
+    }, 5000);
+  };
+
   const handleLeaveRoom = () => {
+    clearAutoRoomPending();
     signalingRef.current?.leaveRoom();
     setCustomRoom(null);
-    try {
-      sessionStorage.removeItem(ROOM_SESSION_KEY);
-    } catch {
-      // ignore
-    }
-    const url = new URL(window.location.href);
-    url.searchParams.delete('room');
-    window.history.replaceState({}, '', url.toString());
+    syncRoomPersistence(null);
     showToast('Đã rời phòng • Quay về mạng Wi-Fi chung');
   };
 
@@ -1541,8 +1599,10 @@ export default function App() {
         open={roomOpen}
         customRoom={customRoom}
         disableEscape={leaveConfirmOpen}
+        creatingAutoRoom={creatingAutoRoom}
         onClose={() => setRoomOpen(false)}
         onJoinRoom={handleJoinRoom}
+        onCreateAutoRoom={handleCreateAutoRoom}
         onLeaveRoom={handleRequestLeaveRoom}
         onOpenQr={() => {
           setRoomOpen(false);

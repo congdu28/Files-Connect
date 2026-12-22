@@ -148,6 +148,7 @@ export class SignalingClient {
         }
         if (msg.type === 'welcome' || msg.type === 'room-changed' || msg.type === 'peers-sync') {
           this.peerIds = new Set(msg.peers.map((p) => p.id));
+          this.profile = { ...this.profile, room: msg.customRoom };
         } else if (msg.type === 'peer-joined') {
           this.peerIds.add(msg.peer.id);
         } else if (msg.type === 'peer-left') {
@@ -280,6 +281,10 @@ export class SignalingClient {
     const clean = normalizeRoomName(roomCode);
     this.profile = { ...this.profile, room: clean };
     this.send({ type: 'join-room', room: clean });
+  }
+
+  createAutoRoom(): boolean {
+    return this.send({ type: 'create-auto-room' });
   }
 
   leaveRoom(): void {
